@@ -2371,7 +2371,7 @@ window.kumonPtcNav = function(client, role){
     const booked = !missing.length && !notime.length;
     const steps = `<div class="mw-steps">${step(1, "My free times", set ? "done" : "now")}${step(2, "Book my families", booked && fams.length ? "done" : set ? "now" : "")}${step(3, "Invite parents", fams.length && !count.invite && booked ? "done" : booked && fams.length ? "now" : "")}</div>`;
 
-    let html = `<div class="toolbar">${picker}${weekSel}<div class="seg-mini"><button class="on" data-action="view" data-view="list">List</button><button data-action="view" data-view="cal">Calendar</button></div><span class="grow"></span>${isAdmin() ? `<button class="btn sm" data-action="week-edit">Days &amp; hours</button>` : ""}${w.closed_at ? `<span class="pill st-draft">Closed</span>` : ""}</div>
+    let html = `<div class="toolbar">${picker}${weekSel}<div class="seg-mini"><button class="on" data-action="view" data-view="list">List</button><button data-action="view" data-view="cal">Calendar</button></div><span class="grow"></span><button class="btn sm" data-action="siblings">Siblings</button>${isAdmin() ? `<button class="btn sm" data-action="week-edit">Days &amp; hours</button>` : ""}${w.closed_at ? `<span class="pill st-draft">Closed</span>` : ""}</div>
       <div class="card mw-head">
         ${ringSvg(ready, famTotal, famTotal === 1 ? "family confirmed" : "families confirmed")}
         <div class="mw-title"><h3>${t === currentTeacherName ? "My PTC week" : esc(t) + "'s PTC week"} · ${esc(weekRange(w))}</h3>
@@ -2827,7 +2827,7 @@ window.kumonPtcNav = function(client, role){
     const nTray = trayS.length + trayP.length;
     const viewSeg = `<div class="seg-mini"><button data-action="view" data-view="list">List</button><button class="on" data-action="view" data-view="cal">Calendar</button></div>`;
     const back = isAdmin() && ui.myTeacher ? `<button class="btn sm ghost" data-action="my-back">‹ All teachers</button>` : "";
-    return `<div class="toolbar">${back}${weekSel}${viewSeg}<span class="grow"></span><label class="cal-who">Show <select id="calWhoPick"><option value="all"${!ui.calWho || ui.calWho === "all" ? " selected" : ""}>Everyone</option>${teacherList().filter(t => pairsOf(t).length || weekSessions().some(x => x.teacher === t)).map(t => `<option value="${esc(t)}"${calCols(w).length === 1 && calCols(w)[0] === t ? " selected" : ""}>${esc(t)}${t === currentTeacherName ? " (you)" : ""}</option>`).join("")}</select></label></div>
+    return `<div class="toolbar">${back}${weekSel}${viewSeg}<span class="grow"></span><button class="btn sm" data-action="siblings">Siblings</button><label class="cal-who">Show <select id="calWhoPick"><option value="all"${!ui.calWho || ui.calWho === "all" ? " selected" : ""}>Everyone</option>${teacherList().filter(t => pairsOf(t).length || weekSessions().some(x => x.teacher === t)).map(t => `<option value="${esc(t)}"${calCols(w).length === 1 && calCols(w)[0] === t ? " selected" : ""}>${esc(t)}${t === currentTeacherName ? " (you)" : ""}</option>`).join("")}</select></label></div>
       <div class="cal-days">${calDays.map(d => `<button class="mw-tab${d === day ? " on" : ""}" data-action="cal-day" data-day="${esc(d)}">${esc(fmtDate(d))}<em>${list.filter(x => x.date === d && cols.includes(x.teacher)).length}</em></button>`).join("")}</div>
       <div class="cal-legend"><span><i class="lg invite"></i>To invite</span><span><i class="lg waiting"></i>Invited · no reply yet</span><span><i class="lg cant"></i>Can't make it</span><span><i class="lg confirmed"></i>Confirmed</span><span><i class="lg done"></i>Done</span><span><i class="lg sib"></i>Family also with another teacher</span><span><i class="lg apart"></i>Not back to back</span><span><i class="lg off"></i>Not free</span></div>
       <div class="cal-wrap"><div class="cal-scroll">${cols.length ? h : `<div class="empty">No teachers to show.</div>`}</div>
@@ -3024,6 +3024,12 @@ window.kumonPtcNav = function(client, role){
       foot:`<button class="btn" data-action="close-modal">Done</button>`
     };
   };
+  // Re-tag every open PTC week's meetings with the right family. Any teacher can run the _staff one (phase164); the old one is admins only.
+  async function refreshFamilies(){
+    let r = await sbClient.rpc("ptc_refresh_families_staff");
+    if(r.error && isAdmin()) r = await sbClient.rpc("ptc_refresh_families");
+    if(r.error) console.warn(r.error);
+  }
   async function linkSiblings(ids){
     ids = [...new Set(ids)];
     if(ids.length < 2){ alert("Tick at least two children."); return; }
@@ -3036,8 +3042,7 @@ window.kumonPtcNav = function(client, role){
     const rows = [...all].map(id => ({ student_id:id, family_id:fid }));
     const { error } = await sbClient.from("ptc_families").upsert(rows, { onConflict:"student_id" });
     if(error){ alert("Couldn't link: " + error.message); return; }
-    const r = await sbClient.rpc("ptc_refresh_families");
-    if(r.error) console.warn(r.error);
+    await refreshFamilies();
     logHistory("ptc_siblings", `Linked siblings: ${[...all].map(studentName).join(", ")}`, "ptc_family", fid, { students:[...all] });
     await Promise.all([loadFamilies(), loadSessions()]);
     render(); renderModal();
@@ -3363,7 +3368,7 @@ window.kumonPtcNav = function(client, role){
       btn.disabled = true;
       const { error } = await sbClient.from("ptc_families").upsert([{ student_id: id, family_id: uuid() }], { onConflict:"student_id" });
       if(error){ alert("Couldn't remove: " + error.message); btn.disabled = false; return; }
-      const r = await sbClient.rpc("ptc_refresh_families"); if(r.error) console.warn(r.error);
+      await refreshFamilies();
       logHistory("ptc_siblings", `Removed ${studentName(id)} from their family`, "ptc_family", id, null);
       await Promise.all([loadFamilies(), loadSessions()]); render(); renderModal(); toast(`${studentName(id)} is their own family now.`); return;
     }

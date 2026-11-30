@@ -489,6 +489,14 @@
   .lg{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:99px; padding:4px 10px; font:600 12px "Inter",sans-serif; background:var(--surface); cursor:pointer; color:var(--ink); }
   .lg i{ width:14px; height:3px; border-radius:2px; display:inline-block; } .lg.off{ opacity:.4; }
   .chart{ border:1px solid var(--border); border-radius:12px; padding:8px 8px 4px; background:var(--surface); }
+  /* Study projection, month by month (Nov 30) */
+  .mbm td{ vertical-align:middle; }
+  .mbm-now{ font-size:11px; font-weight:700; color:var(--accent-soft-ink); background:var(--accent-soft); border-radius:99px; padding:1px 7px; margin-left:4px; white-space:nowrap; }
+  .mbm-skill{ font:inherit; font-size:12.5px; width:100%; max-width:340px; border:1px solid var(--border); border-radius:7px; padding:5px 8px; background:var(--surface); color:var(--ink); }
+  .mbm-skill.empty{ color:var(--ink-faint); }
+  .print-only{ display:none; }
+  @media print{ .mbm-skill{ display:none; } .print-only{ display:inline; } }
+  body.exporting .mbm-skill{ display:none; } body.exporting .print-only{ display:inline; }
   .chart svg{ display:block; width:100%; height:auto; }
   .tip{ position:fixed; pointer-events:none; background:var(--ink); color:var(--bg); font-size:12px; padding:7px 9px; border-radius:8px; line-height:1.45; display:none; z-index:90; white-space:pre-line; }
   .tbl{ border:1px solid var(--border); border-radius:12px; overflow-x:auto; }
@@ -1080,6 +1088,92 @@ window.kumonPtcNav = function(client, role){
     for(let i = 1; i < P.length; i++) if(y <= P[i].y){ const a = P[i-1], b = P[i]; return iso(T(a.d) + (T(b.d) - T(a.d)) * (y - a.y) / Math.max(1e-9, b.y - a.y)); }
     const a = P[P.length-2], b = P[P.length-1];
     return iso(T(b.d) + (T(b.d) - T(a.d)) * (y - b.y) / Math.max(1e-9, b.y - a.y));
+  }
+  /* ---- Study projection card (Nov 30): 6 months from this month — the level the plan expects + one skill per month ---- */
+  function monthPlan(c){
+    const L = LADDER[c.subject] || [], P = c.proj; if(!P.length) return [];
+    const endY = P[P.length-1].y, out = [];
+    // Starts this month; after the 20th (the month's close-out) it starts next month, since this month is nearly done.
+    const td = todayISO(), first = Number(td.slice(8,10)) > 20 ? addMonths(td.slice(0,8) + "01", 1) : td.slice(0,8) + "01";
+    const lv = i => normLevel(c.subject, L[Math.max(0, Math.min(L.length - 1, i))]);
+    for(let k = 0; k < 6; k++){
+      const m0 = addMonths(first, k), m1 = addDays(addMonths(first, k + 1), -1), key = m0.slice(0,7);
+      const y0 = projAt(c, m0), y1 = projAt(c, m1);
+      if(y0 == null || y0 >= endY - 1e-9){ out.push({ key, label: fmtMonth(m0), text: "", short: "", over: true }); continue; }
+      const i0 = Math.floor(y0 / 20 + 1e-9), i1 = Math.max(i0, Math.floor((y1 - 1e-9) / 20));
+      const pg0 = Math.min(200, Math.round((y0 - i0 * 20) * 10) + 1), pg1 = Math.max(1, Math.round((y1 - i1 * 20) * 10));
+      const parts = [];
+      for(let i = i0; i <= i1; i++) parts.push(`${lv(i)} ${i === i0 ? pg0 : 1}–${i === i1 ? pg1 : 200}`);
+      out.push({ key, label: fmtMonth(m0), text: parts.join(" · "), short: i0 === i1 ? lv(i1) : `${lv(i0)}–${lv(i1)}` });
+    }
+    return out;
+  }
+  function skillOptions(subject){ return [...new Set((SKILLS[subject] || []).map(x => x.skill || x.obs).filter(Boolean))]; }
+  function monthCard(p, e, c){
+    const rows = monthPlan(c), ms = p.month_skills || {}, opts = skillOptions(p.subject);
+    const cur = (rows[0] || {}).key;
+    return `<div class="sec-h"><h4>Month by month</h4><button class="btn sm primary no-print" data-action="proj-img" data-enr="${esc(e.id)}"><svg class="ib-svg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5v8.5M6.5 8.8 10 12.3l3.5-3.5"/><path d="M4 12.5v2.2A1.8 1.8 0 0 0 5.8 16.5h8.4a1.8 1.8 0 0 0 1.8-1.8v-2.2"/></svg>Download image</button></div>
+      <div class="tbl"><table class="stable mbm"><thead><tr><th>Study period</th><th>Level</th><th>Significant skills developed</th></tr></thead><tbody>
+      ${rows.map(r => `<tr${r.key === cur ? ` class="now-row"` : ""}><td><b>${esc(r.label)}</b>${r.key === cur ? ` <span class="mbm-now">${r.key === todayISO().slice(0,7) ? "This month" : "Next month"}</span>` : ""}</td>
+        <td class="tnum">${r.over ? `<span class="faint">Plan ends before this</span>` : esc(r.text)}</td>
+        <td><select class="mbm-skill${ms[r.key] ? "" : " empty"}" data-ms-proj="${esc(p.id)}" data-ms-month="${esc(r.key)}" aria-label="Skill for ${esc(r.label)}"><option value="">Pick a skill…</option>${[...new Set([...(ms[r.key] && !opts.includes(ms[r.key]) ? [ms[r.key]] : []), ...opts])].map(o => `<option${o === ms[r.key] ? " selected" : ""}>${esc(o)}</option>`).join("")}</select><span class="print-only">${esc(ms[r.key] || "")}</span></td></tr>`).join("")}
+      </tbody></table></div>`;
+  }
+  async function saveMonthSkill(projId, month, val){
+    const p = prof.projections.find(x => String(x.id) === String(projId)); if(!p) return;
+    const next = Object.assign({}, p.month_skills || {}); if(val) next[month] = val; else delete next[month];
+    const { data, error } = await sbClient.from("study_projections").update({ month_skills: next }).eq("id", p.id).select("id");
+    if(error || !data || !data.length){
+      const msg = error && /month_skills/.test(error.message || "") ? "The Hub needs a quick update first (phase165 SQL) before skills can be saved here." : "Couldn't save the skill" + (error ? ": " + error.message : " — the database didn't allow it.");
+      alert(msg); renderProfile(); return;
+    }
+    p.month_skills = next;
+    logHistory("projection_skill", `Study projection skill for ${month}: ${val || "(cleared)"} — ${displayName(prof.student.id, prof.student.name)}`, prof.student.id, null);
+    toast("Skill saved.");
+  }
+  async function downloadMonthImage(enrId){
+    const e = prof.enrollments.find(x => x.id === enrId), p = prof.projections.find(x => x.subject_enrollment_id === enrId);
+    if(!e || !p) return;
+    draft = JSON.parse(JSON.stringify(p));
+    const c = compute(p, e); if(!c.ok) return;
+    const rows = monthPlan(c), ms = p.month_skills || {};
+    toast("Making the image…");
+    try{ await loadLib("html2canvas"); }catch(err){ alert("Couldn't load the download tools — check the internet connection and try again."); return; }
+    const name = (() => { const s = prof.student; return s.first_name && s.last_name ? `${s.first_name} ${s.last_name}` : (s.name || ""); })();
+    const node = document.createElement("div");
+    node.style.cssText = "position:fixed;left:-99999px;top:0;width:1080px;background:#F5F6FA;color:#1B1F27;font-family:Inter,-apple-system,'Segoe UI',system-ui,sans-serif;padding:56px 56px 52px;box-sizing:border-box;";
+    const cell = "padding:20px 0;border-bottom:1px solid #EEF0F4;";
+    node.innerHTML = `
+      <div style="font-size:19px;font-weight:700;color:#3454D1;letter-spacing:.06em;">KUMON ILIGAN CITY LEARNING CENTER</div>
+      <div style="font-size:64px;font-weight:800;letter-spacing:-.02em;line-height:1;margin:10px 0 26px;">Study Projection</div>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:14px;margin-bottom:26px;">
+        <div style="background:#fff;border:1px solid #E1E4EB;border-radius:18px;padding:14px 20px;"><div style="font-size:16px;font-weight:700;color:#636C7C;">Student</div><div style="font-size:28px;font-weight:800;margin-top:4px;">${esc(name)}</div></div>
+        <div style="background:#fff;border:1px solid #E1E4EB;border-radius:18px;padding:14px 20px;"><div style="font-size:16px;font-weight:700;color:#636C7C;">Subject</div><div style="font-size:28px;font-weight:800;margin-top:4px;">${esc(e.subject)}${e.teacher ? ` <span style="font-weight:600;color:#636C7C;font-size:22px;">· ${esc(e.teacher)}</span>` : ""}</div></div>
+      </div>
+      <div style="background:#fff;border:1px solid #E1E4EB;border-radius:28px;padding:6px 26px 6px;">
+        <div style="display:grid;grid-template-columns:210px 150px 1fr;gap:18px;padding:16px 0 12px;border-bottom:1px solid #EEF0F4;font-size:16px;font-weight:800;color:#636C7C;letter-spacing:.05em;"><div>STUDY PERIOD</div><div>LEVEL</div><div>SIGNIFICANT SKILLS DEVELOPED</div></div>
+        ${rows.map((r, i) => `<div style="display:grid;grid-template-columns:210px 150px 1fr;gap:18px;align-items:center;${cell}${i === rows.length - 1 ? "border-bottom:0;" : ""}">
+          <div style="display:flex;align-items:center;gap:14px;"><span style="width:8px;height:44px;border-radius:4px;background:#3454D1;display:inline-block;"></span><span style="font-size:26px;font-weight:800;white-space:nowrap;">${esc(r.label)}</span></div>
+          <div>${r.short ? `<span style="display:inline-block;font-size:28px;font-weight:800;color:#2A41A8;background:#E9EDFC;border-radius:12px;padding:6px 16px;">${esc(r.short)}</span>` : ""}</div>
+          <div style="font-size:23px;font-weight:600;line-height:1.3;">${esc(ms[r.key] || "")}</div></div>`).join("")}
+      </div>
+      <div style="font-size:19px;font-weight:600;color:#636C7C;line-height:1.45;margin-top:24px;"><b style="color:#1B1F27;">How to read this:</b> each row is the level we expect your child to reach that month, and the main skill they'll build there.</div>`;
+    document.body.appendChild(node);
+    try{
+      const canvas = await window.html2canvas(node, { scale: 2, backgroundColor: "#F5F6FA", logging: false, windowWidth: 1080 });
+      const base = `Study projection - ${name} - ${e.subject}`.replace(/[\\/:*?"<>|,]+/g, " ").replace(/\s+/g, " ").trim();
+      const blob = await new Promise(res => canvas.toBlob(res, "image/jpeg", 0.92));
+      const file = blob && new File([blob], base + ".jpg", { type: "image/jpeg" });
+      const touch = matchMedia("(pointer: coarse)").matches;
+      if(touch && file && navigator.canShare && navigator.canShare({ files: [file] })){
+        try{ await navigator.share({ files: [file], title: base }); }catch(_){ }
+      }else{
+        const a = document.createElement("a"); a.href = canvas.toDataURL("image/jpeg", 0.92); a.download = base + ".jpg";
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+      logHistory("projection_image", `Downloaded the study projection image (${e.subject}): ${displayName(prof.student.id, prof.student.name)}`, prof.student.id, null);
+    }catch(err){ console.warn(err); alert("Couldn't make the image: " + err.message); }
+    finally{ node.remove(); }
   }
   // Ahead / on track / behind: when the projection expected them to reach the level they're at now, vs when they got there.
   function statusOf(c){
@@ -1755,7 +1849,8 @@ window.kumonPtcNav = function(client, role){
           <div class="sec-h"><h4>Study projection</h4><span class="legend">${r.series.map(x => `<span class="lg"><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join("")}</span></div>
           <div class="mini-ins"><span>${statusPill(st)}</span><span>Started ${esc(normLevel(p.subject, p.start_level))} ${esc(p.start_page)} · ${esc(fmtDate(p.start_date))}</span>${last && !last.start ? `<span>Now ${esc(last.txt || "")}</span>` : ""}${c.rows.length ? `<span>Plan: finishes ${esc(c.rows[c.rows.length-1].level)} by ${esc(fmtMonth(c.rows[c.rows.length-1].target))}</span>` : ""}</div>
           <div class="chart"><svg viewBox="0 0 1000 430" role="img" aria-label="Study projection">${r.svg}</svg></div>
-          <div class="hint no-print"><a href="projection.html#e=${esc(e.id)}">Open in Projection</a> to change the plan.</div>`
+          ${monthCard(p, e, c)}
+          <div class="hint no-print"><a href="projection.html#e=${esc(e.id)}">Open in Projection</a> to change the plan. Skills: pick one per month from the same list as Projection, or leave it blank.</div>`
           : `<div class="hint">The projection's starting point isn't set. <a class="no-print" href="projection.html#e=${esc(e.id)}">Open in Projection</a></div>`;
       }else{
         projHtml = `<div class="hint">No study projection yet. <a class="no-print" href="projection.html#e=${esc(e.id)}">Set one up</a></div>`;
@@ -1855,6 +1950,7 @@ window.kumonPtcNav = function(client, role){
   });
   document.addEventListener("change", e => {
     if(e.target.id === "fTeacher"){ ui.teacher = e.target.value; renderList(); }
+    else if(e.target.matches && e.target.matches("select[data-ms-proj]")){ const t = e.target; t.classList.toggle("empty", !t.value); saveMonthSkill(t.dataset.msProj, t.dataset.msMonth, t.value); }
   });
   document.addEventListener("click", async (e)=>{
     const row = e.target.closest("tr.clickrow");
@@ -1892,7 +1988,8 @@ window.kumonPtcNav = function(client, role){
       }
       return;
     }
-    if(a === "dl-jpeg" || a === "dl-pdf"){ btn.disabled = true; try{ await downloadProfile(a === "dl-pdf" ? "pdf" : "jpeg"); } finally { btn.disabled = false; } return; }
+    if(a === "proj-img"){ btn.disabled = true; try{ await downloadMonthImage(btn.dataset.enr); } finally { btn.disabled = false; } return; }
+        if(a === "dl-jpeg" || a === "dl-pdf"){ btn.disabled = true; try{ await downloadProfile(a === "dl-pdf" ? "pdf" : "jpeg"); } finally { btn.disabled = false; } return; }
   });
   // Keeps the printed copy of each PTC note in step with the box (a textarea prints only its first rows).
   document.addEventListener("input", (e) => {
