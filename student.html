@@ -1119,26 +1119,41 @@ window.kumonPtcNav = function(client, role){
         <td><input type="text" class="mbm-skill" maxlength="160" placeholder="Type the skill…" value="${esc(ms[r.key] || "")}" data-ms-proj="${esc(p.id)}" data-ms-month="${esc(r.key)}" aria-label="Skill for ${esc(r.label)}"><span class="print-only">${esc(ms[r.key] || "")}</span></td></tr>`).join("")}
       </tbody></table></div>`;
   }
-  async function saveMonthSkill(projId, month, val){
+  // Saves run one at a time, and each one re-reads the saved months first and changes only its own month,
+  // so typing quickly (or two people on the same child) can't wipe another month (Dec 1 fix).
+  let monthSaveChain = Promise.resolve();
+  function saveMonthSkill(projId, month, val){
+    monthSaveChain = monthSaveChain.then(() => saveMonthSkillNow(projId, month, val)).catch(err => console.warn(err));
+    return monthSaveChain;
+  }
+  async function saveMonthSkillNow(projId, month, val){
     const p = prof.projections.find(x => String(x.id) === String(projId)); if(!p) return;
-    if(((p.month_skills || {})[month] || "") === val) return;
-    const next = Object.assign({}, p.month_skills || {}); if(val) next[month] = val; else delete next[month];
-    const { data, error } = await sbClient.from("study_projections").update({ month_skills: next }).eq("id", p.id).select("id");
-    if(error || !data || !data.length){
-      const msg = error && /month_skills/.test(error.message || "") ? "The Hub needs a quick update first (phase165 SQL) before skills can be saved here." : "Couldn't save the skill" + (error ? ": " + error.message : " — the database didn't allow it.");
-      alert(msg); renderProfile(); return;
-    }
-    p.month_skills = next;
+    const fail = error => {
+      const msg = error && /month_skills/.test(error.message || "") ? "The Hub needs a quick update first (phase165 SQL) before skills can be saved here." : "Couldn't save the skill for " + fmtMonth(month + "-01") + (error ? ": " + error.message : " — the database didn't allow it.") + " Please type it again.";
+      alert(msg); renderProfile();
+    };
+    const cur = await sbClient.from("study_projections").select("month_skills").eq("id", p.id).maybeSingle();
+    if(cur.error || !cur.data){ fail(cur.error); return; }
+    const saved = cur.data.month_skills || {};
+    if((saved[month] || "") === val){ p.month_skills = saved; return; }
+    const next = Object.assign({}, saved); if(val) next[month] = val; else delete next[month];
+    const { data, error } = await sbClient.from("study_projections").update({ month_skills: next }).eq("id", p.id).select("id, month_skills");
+    if(error || !data || !data.length){ fail(error); return; }
+    p.month_skills = data[0].month_skills || next;
     logHistory("projection_skill", `Study projection skill for ${month}: ${val || "(cleared)"} — ${displayName(prof.student.id, prof.student.name)}`, prof.student.id, null);
     toast("Skill saved.");
   }
   async function downloadMonthImage(enrId){
     const e = prof.enrollments.find(x => x.id === enrId), p = prof.projections.find(x => x.subject_enrollment_id === enrId);
     if(!e || !p) return;
+    // A skill typed just before clicking: send it, then wait for every save to finish (Dec 1 fix).
+    const typing = document.activeElement;
+    if(typing && typing.matches && typing.matches("input[data-ms-proj]")) typing.blur();
+    toast("Making the image…");
+    await monthSaveChain;
     draft = JSON.parse(JSON.stringify(p));
     const c = compute(p, e); if(!c.ok) return;
     const rows = monthPlan(c), ms = p.month_skills || {};
-    toast("Making the image…");
     try{ await loadLib("html2canvas"); }catch(err){ alert("Couldn't load the download tools — check the internet connection and try again."); return; }
     const name = (() => { const s = prof.student; return s.first_name && s.last_name ? `${s.first_name} ${s.last_name}` : (s.name || ""); })();
     const node = document.createElement("div");

@@ -1623,6 +1623,8 @@ window.kumonPtcNav = function(client, role){
     }
     return null;
   }
+  // A meeting that already happened (Done / Didn't come) is never touched by a family's buttons (Dec 1 fix).
+  function isHeld(x){ return x.status === "done" || x.status === "no_show"; }
   function famBasis(key){
     return key.startsWith("pf:") ? "Linked as siblings in Siblings" : key.startsWith("bg:") ? "Same billing group in Payments" : "";
   }
@@ -2325,7 +2327,8 @@ window.kumonPtcNav = function(client, role){
   /* ----- admins: progress only ----- */
   function renderProgress(w, weekSel){
     const rows = teacherList().map(t => {
-      const pairs = pairsOf(t).length, list = weekSessions().filter(x => x.teacher === t);
+      const out = new Set(weekSkipped().filter(x => x.teacher === t).map(x => x.student_id));
+      const pairs = pairsOf(t).filter(p => !out.has(p.student_id)).length, list = weekSessions().filter(x => x.teacher === t);
       const timed = list.filter(x => x.date).length;
       const c = k => list.filter(x => k.includes(x.status)).length;
       const apart = new Set(list.filter(x => x.status !== "done" && x.status !== "no_show").map(sessFamily).filter(k => famApart(k))).size;
@@ -2526,7 +2529,7 @@ window.kumonPtcNav = function(client, role){
     if(others.length){
       lines.push("", "📚 Also booked for you");
       others.forEach(o => lines.push(`With ${o.teacher}, about ${first(o)}'s ${o.subjects || "other subject"} · ${fmtDate(o.date)} · ${fmt12(o.time)}`));
-      if(others.some(o => mine.some(x => x.date === o.date))) lines.push("Your PTCs are back to back, so you only need one trip.");
+      if(!famApart(familyKey) && others.every(o => mine.some(x => x.date === o.date))) lines.push("Your PTCs are back to back, so you only need one trip.");
     }
     lines.push("", "Please reply to confirm. If the time doesn't work, tell us and we'll find you another one.", "", "See you at the center! 😊", `${t} · Kumon Iligan City Learning Center`);
     return lines.join("\n");
@@ -2672,13 +2675,13 @@ window.kumonPtcNav = function(client, role){
     const w = currentWeek(); if(!w) return;
     const load = {}; weekSessions().forEach(x => load[x.teacher] = (load[x.teacher] || 0) + 1);
     const keys = [...new Set(weekSessions().filter(x => x.date && (!onlyTeacher || x.teacher === onlyTeacher)).map(sessFamily))].filter(k => famApart(k));
-    let joined = 0, stuck = 0, invited = 0; const undo = [];
+    let joined = 0, stuck = 0, invited = 0, failed = 0; const undo = [];
     for(const key of keys){
-      const list = weekSessions().filter(x => sessFamily(x) === key && x.date);
+      const list = weekSessions().filter(x => sessFamily(x) === key && x.date && !isHeld(x));
       const byT = {}; list.forEach(x => (byT[x.teacher] = byT[x.teacher] || []).push(x));
       const teachers = Object.keys(byT);
       const fixed = onlyTeacher ? null : (teachers.find(t => byT[t].some(x => x.status !== "draft")) || teachers.slice().sort((a, b) => (load[b] || 0) - (load[a] || 0))[0]);
-      let moved = false, blocked = false;
+      let moved = false, blocked = false, broke = false;
       for(const t of teachers){
         if(t === fixed || (onlyTeacher && t !== onlyTeacher)) continue;
         if(!famApart(key)) break;
@@ -2689,28 +2692,39 @@ window.kumonPtcNav = function(client, role){
           const x = sessions.find(y => y.id === o.order[j].id); if(!x) continue;
           const before = { date:x.date, time:x.time, status:x.status, moved_at:x.moved_at };
           const r = await sbClient.from("ptc_sessions").update(Object.assign({ date:o.date, time: fromMin(o.times[j]) }, x.status === "draft" ? { updated_by_name: myName() } : movedPatch(x))).eq("id", x.id).select();
-          if(!r.error && r.data && r.data.length) undo.push({ id:x.id, before });
-          if(r.error || !r.data || !r.data.length){ blocked = true; break; }
+          if(r.error || !r.data || !r.data.length){
+            // put back what this block already moved, so the family isn't split (Dec 1 fix)
+            for(let q = 0; q < j; q++){
+              const y = sessions.find(z => z.id === o.order[q].id); const u = undo.findIndex(z => y && z.id === y.id); if(!y || u < 0) continue;
+              const back = await sbClient.from("ptc_sessions").update(undo[u].before).eq("id", y.id).select();
+              if(!back.error && back.data && back.data.length){ Object.assign(y, back.data[0]); undo.splice(u, 1); }
+            }
+            broke = true; break;
+          }
+          undo.push({ id:x.id, before });
           Object.assign(x, r.data[0]);
         }
+        if(broke) break;
         moved = true;
       }
+      if(broke){ failed++; continue; }
       if(!famApart(key)) joined++;
       else if(blocked && teachers.some(t => t !== fixed && byT[t].some(x => x.status !== "draft"))) invited++;
       else stuck++;
     }
     logHistory("ptc_move", `${w.name}: put ${joined} famil${joined === 1 ? "y" : "ies"} back to back${onlyTeacher ? " (" + onlyTeacher + ")" : ""}`, "ptc_week", w.id, { joined, stuck, invited, moved: undo });
     await loadSessions(); render();
-    const left = keys.length - joined;
+    const left = keys.length - joined - failed;
+    const failMsg = failed ? ` ${failed} famil${failed === 1 ? "y" : "ies"} couldn't be moved (connection problem) and ${failed === 1 ? "was" : "were"} left as before. Try again.` : "";
     if(undo.length){ calUndo = { multi: undo }; setTimeout(() => toastUndo(`Moved ${undo.length} PTC${undo.length === 1 ? "" : "s"} to put families back to back.`), 3600); }
-    toast(joined ? `${joined} famil${joined === 1 ? "y is" : "ies are"} back to back now.` + (left ? ` ${left} still need${left === 1 ? "s" : ""} a teacher: ${invited ? invited + " already invited" : ""}${invited && stuck ? ", " : ""}${stuck ? stuck + " with no free time beside the other PTC" : ""}.` : "")
-      : keys.length ? `Couldn't join any automatically (${invited ? invited + " already invited" : ""}${invited && stuck ? ", " : ""}${stuck ? stuck + " with no free time beside the other PTC" : ""}). ${invited ? "Invited ones: each teacher can press Put mine back to back in their week (it moves them and marks them Moved · re-invite), or Reschedule one by one." : "Use Reschedule on those."}` : "Every family is already back to back.");
+    toast((joined ? `${joined} famil${joined === 1 ? "y is" : "ies are"} back to back now.` + (left ? ` ${left} still need${left === 1 ? "s" : ""} a teacher: ${invited ? invited + " already invited" : ""}${invited && stuck ? ", " : ""}${stuck ? stuck + " with no free time beside the other PTC" : ""}.` : "")
+      : (invited || stuck) ? `Couldn't join any automatically (${invited ? invited + " already invited" : ""}${invited && stuck ? ", " : ""}${stuck ? stuck + " with no free time beside the other PTC" : ""}). ${invited ? "Invited ones: each teacher can press Put mine back to back in their week (it moves them and marks them Moved · re-invite), or Reschedule one by one." : "Use Reschedule on those."}` : failed ? "" : "Every family is already back to back.") + failMsg);
   }
 
   MODALS.resched = (s) => {
     const w = currentWeek(); if(!w) return { title:"Reschedule", body:"" };
     const list = weekSessions();
-    const fam = list.filter(o => sessFamily(o) === s.family && o.teacher === s.teacher);
+    const fam = list.filter(o => sessFamily(o) === s.family && o.teacher === s.teacher && !isHeld(o));
     if(!fam.length) return { title:"Reschedule", body:`<div class="empty">Nothing to move.</div>`, foot:`<button class="btn" data-action="close-modal">Close</button>` };
     const tw = teacherWeek(w, s.teacher), slotMin = tw.slot_minutes, L = fam.length;
     const occ = occupancy(list.map(x => Object.assign({}, x, { family: sessFamily(x) })), new Set(fam.map(o => o.id)));
@@ -2748,10 +2762,17 @@ window.kumonPtcNav = function(client, role){
   };
   async function pickResched(k){
     const o = modalState.opts && modalState.opts[k]; if(!o) return;
+    const done = [];   // moved so far, with their old values, so a failure puts them back (Dec 1 fix)
     for(let j = 0; j < o.order.length; j++){
       const x = sessions.find(y => y.id === o.order[j].id); if(!x) continue;
+      const before = { date:x.date, time:x.time, status:x.status, moved_at:x.moved_at };
       const r = await sbClient.from("ptc_sessions").update(Object.assign({ date:o.date, time: fromMin(o.times[j]) }, movedPatch(x))).eq("id", x.id).select();
-      if(r.error || !r.data || !r.data.length){ alert("Couldn't change the time for " + sessName(x) + (r.error ? ": " + r.error.message : " — the database didn't allow it") + "."); break; }
+      if(r.error || !r.data || !r.data.length){
+        for(const d of done) await sbClient.from("ptc_sessions").update(d.before).eq("id", d.id);
+        alert("Couldn't change the time for " + sessName(x) + (r.error ? ": " + r.error.message : " — the database didn't allow it") + ". Nothing was changed; please try again.");
+        closeModal(); await loadSessions(); render(); return;
+      }
+      done.push({ id:x.id, before });
       Object.assign(x, r.data[0]);
     }
     logHistory("ptc_move", `${o.order.map(sessName).join(", ")} (${modalState.teacher}) → ${fmtDate(o.date)} ${fmt12(o.times[0])}`, "ptc_week", ui.weekId, null);
@@ -3336,7 +3357,7 @@ window.kumonPtcNav = function(client, role){
       return;
     }
     if(a === "my-status" || a === "my-cant"){
-      const list = weekSessions().filter(x => sessFamily(x) === btn.dataset.family && x.teacher === btn.dataset.teacher && x.date);
+      const list = weekSessions().filter(x => sessFamily(x) === btn.dataset.family && x.teacher === btn.dataset.teacher && x.date && !isHeld(x));
       const status = a === "my-cant" ? "cant" : btn.dataset.status;
       btn.disabled = true;
       const n = await setStatus(list, status);
@@ -3350,7 +3371,7 @@ window.kumonPtcNav = function(client, role){
     if(a === "rs-day"){ modalState.day = btn.dataset.day; renderModal(); return; }
     if(a === "rs-pick"){ btn.disabled = true; await pickResched(+btn.dataset.k); return; }
     if(a === "rs-remove"){
-      const list = weekSessions().filter(x => sessFamily(x) === modalState.family && x.teacher === modalState.teacher);
+      const list = weekSessions().filter(x => sessFamily(x) === modalState.family && x.teacher === modalState.teacher && !isHeld(x));
       if(!list.length || !confirm(`Take ${[...new Set(list.map(sessName))].join(", ")} out of your PTC week?\n\nFor a child who doesn't need a PTC this week (e.g. had one already). Drafting won't book them again; you can add them back any time under "Taken out of PTC week".`)) return;
       const r = await takeOutOfWeek(list);
       if(!r.ok){ alert("Couldn't remove: " + r.message + ". Nothing was changed."); return; }

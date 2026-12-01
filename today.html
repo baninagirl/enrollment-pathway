@@ -1996,7 +1996,12 @@ window.kumonPtcNav = function(client, role){
           D.movesIn = (await selectAll("schedule_moves", "*", q => q.eq("to_week", moveWeek()).order("schedule_id"))).filter(m => m.week_start !== moveWeek());
           const wks = [...new Set(D.movesIn.map(m => m.week_start))];
           D.attMk = wks.length ? await selectAll("schedule_attendance", "*", q => q.in("week_start", wks).in("schedule_id", [...new Set(D.movesIn.map(m => m.schedule_id))]).order("schedule_id")) : [];
-        }catch(_){ D.movesIn = []; D.attMk = []; }
+        }catch(e){
+          // before phase161 there is no to_week column: no make-ups. Any other failure keeps what's on screen and shows the warning (Dec 1 fix).
+          if(/to_week|does not exist|schema cache/i.test(String(e.message || ""))){ D.movesIn = []; D.attMk = []; return; }
+          D.movesIn = D.movesIn || []; D.attMk = D.attMk || [];
+          throw e;
+        }
       }),
       tdLoad("visit history", async () => { D.attHist = await selectAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", from).order("week_start").order("schedule_id").order("day")); }),
       tdLoad("reschedule history", async () => {

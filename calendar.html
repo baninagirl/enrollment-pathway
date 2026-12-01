@@ -1208,7 +1208,8 @@ window.kumonPtcNav = function(client, role){
     movesReady = true;
     moves = data || [];
     const inc = await fetchAll("schedule_moves", "*", q => q.eq("to_week", moveWeekStart()).order("id"));
-    if(inc.error){ if(/to_week/.test(inc.error.message || "")) toWeekReady = false; inMoves = []; }
+    // keep the make-ups on screen if they couldn't be read (connection drop) — only clear them when the column doesn't exist yet (Dec 1 fix)
+    if(inc.error){ console.warn("make-ups:", inc.error); if(/to_week/.test(inc.error.message || "")){ toWeekReady = false; inMoves = []; } }
     else { toWeekReady = true; inMoves = (inc.data || []).filter(m => m.week_start !== moveWeekStart()); }
     await loadMakeupTicks();
   }
