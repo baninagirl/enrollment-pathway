@@ -2344,19 +2344,21 @@ window.kumonPtcNav = function(client, role){
     return `<div class="mw-bar" role="img" aria-label="${esc(parts.map(p => `${p[1]} ${p[2]}`).join(", "))}">${parts.map(p => `<span class="mw-seg ${p[0]}" style="flex:${p[2]}" title="${esc(p[1])}: ${p[2]} (${pct(p[2])}%)"></span>`).join("")}</div>
       <div class="mw-key">${parts.map(p => `<span><i class="mw-seg ${p[0]}"></i>${esc(p[1])} <b>${p[2]}</b> <span class="faint">${pct(p[2])}%</span></span>`).join("")}</div>`;
   }
+  // One teacher's PTC counts (shared by the All teachers table and each teacher's own week).
+  function teacherCounts(w, t){
+    const out = new Set(weekSkipped().filter(x => x.teacher === t).map(x => x.student_id));
+    const pairs = pairsOf(t).filter(p => !out.has(p.student_id)).length, list = weekSessions().filter(x => x.teacher === t);
+    const timed = list.filter(x => x.date).length;
+    const c = k => list.filter(x => k.includes(x.status)).length;
+    const apart = new Set(list.filter(x => x.status !== "done" && x.status !== "no_show").map(sessFamily).filter(k => famApart(k))).size;
+    return { t, pairs, timed, apart, set: !!hoursRow(w, t), invite: c(["draft"]), waiting: c(["invited","cant"]), confirmed: c(["confirmed"]), done: c(["done","no_show"]), held: c(["done"]), noshow: c(["no_show"]), total: Math.max(pairs, list.length) };
+  }
   function renderProgress(w, weekSel){
-    const rows = teacherList().map(t => {
-      const out = new Set(weekSkipped().filter(x => x.teacher === t).map(x => x.student_id));
-      const pairs = pairsOf(t).filter(p => !out.has(p.student_id)).length, list = weekSessions().filter(x => x.teacher === t);
-      const timed = list.filter(x => x.date).length;
-      const c = k => list.filter(x => k.includes(x.status)).length;
-      const apart = new Set(list.filter(x => x.status !== "done" && x.status !== "no_show").map(sessFamily).filter(k => famApart(k))).size;
-      return { t, pairs, timed, apart, set: !!hoursRow(w, t), invite: c(["draft"]), waiting: c(["invited","cant"]), confirmed: c(["confirmed"]), done: c(["done","no_show"]), held: c(["done"]), noshow: c(["no_show"]), total: Math.max(pairs, list.length) };
-    }).filter(r => r.total);
+    const rows = teacherList().map(t => teacherCounts(w, t)).filter(r => r.total);
     const all = rows.reduce((a, r) => { ["total","timed","invite","waiting","confirmed","done","held","noshow"].forEach(k => a[k] += r[k]); return a; }, { total:0, timed:0, invite:0, waiting:0, confirmed:0, done:0, held:0, noshow:0 });
     return `<div class="toolbar">${weekSel}<div class="seg-mini"><button class="on" data-action="view" data-view="list">List</button><button data-action="view" data-view="cal">Calendar</button></div><button class="btn sm" data-action="week-edit">Days &amp; hours</button><button class="btn sm" data-action="week-new">New PTC week</button><button class="btn sm" data-action="siblings">Siblings</button><span class="grow"></span><button class="btn sm" data-action="join-up" title="Move PTCs nobody has invited yet so each family's PTCs are back to back">Put families back to back</button><button class="btn sm" data-action="redo-drafts" title="Book every PTC nobody has invited yet again, spread out">Redo all drafts</button><button class="btn sm primary" data-action="draft-all">Draft everyone</button>${w.closed_at ? `<span class="pill st-draft">Closed</span>` : ""}</div>
       <div class="mw-head card">
-        ${ringSvg(all.confirmed + all.done, all.total, "PTCs confirmed")}
+        ${ringSvg(all.held, all.total, "PTCs done")}
         <div class="mw-title"><h3>${esc(w.name)}</h3><span class="faint">${esc(weekRange(w))} · teachers set their own times and book their own families</span>${statusBar(all)}</div>
       </div>
       <div class="card"><div class="table-scroll"><table class="stable mw-prog"><thead><tr><th>Teacher</th><th>Times</th><th>Booked</th><th>To invite</th><th>Invited</th><th>Confirmed</th><th>Done</th><th>Not back to back</th><th></th></tr></thead><tbody>
@@ -2382,7 +2384,7 @@ window.kumonPtcNav = function(client, role){
     const kidsTotal = pairsOf(t).length;
     const cap = slotCount(tw.days, slotMin);
     const famTotal = new Set([...fams.map(f => f.key), ...missing.map(p => p.family)]).size;
-    const ready = fams.filter(f => f.stage === "confirmed" || f.stage === "done").length;
+    const ready = fams.filter(f => f.stage === "done" && f.list.some(x => x.status === "done")).length;
     const count = {}; fams.forEach(f => count[f.stage] = (count[f.stage] || 0) + 1);
     const notime = fams.filter(f => f.stage === "notime");
     const outside = weekSessions().filter(x => x.teacher === t && x.date && !inHours(tw, x));
@@ -2395,10 +2397,10 @@ window.kumonPtcNav = function(client, role){
 
     let html = `<div class="toolbar">${picker}${weekSel}<div class="seg-mini"><button class="on" data-action="view" data-view="list">List</button><button data-action="view" data-view="cal">Calendar</button></div><span class="grow"></span><button class="btn sm" data-action="siblings">Siblings</button>${isAdmin() ? `<button class="btn sm" data-action="week-edit">Days &amp; hours</button>` : ""}${w.closed_at ? `<span class="pill st-draft">Closed</span>` : ""}</div>
       <div class="card mw-head">
-        ${ringSvg(ready, famTotal, famTotal === 1 ? "family confirmed" : "families confirmed")}
+        ${ringSvg(ready, famTotal, famTotal === 1 ? "family done" : "families done")}
         <div class="mw-title"><h3>${t === currentTeacherName ? "My PTC week" : esc(t) + "'s PTC week"} · ${esc(weekRange(w))}</h3>
           <span class="faint">${kidsTotal} child${kidsTotal === 1 ? "" : "ren"} · ${famTotal} famil${famTotal === 1 ? "y" : "ies"} · ${slotMin}-minute PTCs</span>
-          ${steps}</div>
+          ${steps}${statusBar(teacherCounts(w, t))}</div>
       </div>`;
 
     // 1. free times
