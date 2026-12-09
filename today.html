@@ -1535,11 +1535,16 @@ window.kumonPtcNav = function(client, role){
     metric({ k:"lvl2", name:"Under 2 months on a level", n: lvl.n, of: lvl.of, goal: 100, unit:"subjects",
       how:"Subjects whose current level has taken under 2 months so far, counted from the month-end they were last on a different level. Subjects still on the first level the Hub knows aren't counted.", missLabel:"2 months or more on their level", miss: lvl.miss });
 
-    // PTC done this month
-    const done = D.ms.filter(m => m.status === "done" && String(m.done_on || "").startsWith(ym) && ids.has(m.student_id));
-    const late = D.due.filter(d => d.due_date && d.due_date.startsWith(ym) && d.due_date < today && ids.has(d.student_id));
-    metric({ k:"ptc", name:"PTC done", n: done.length, of: done.length + late.length, goal: 100, unit:"PTCs",
-      how:"PTCs done this month, out of those done plus the ones due this month that are still open past their date.", missLabel:"Overdue PTC", miss: late.map(d => ({ sid: d.student_id, note: `${ordinal(d.month_no)} month · was due ${fmtDate(d.due_date, { year: undefined })}` })) });
+    // PTC done (Dec 10): the most recent PTC week — PTCs marked Done, out of every PTC in that week
+    // (children taken out of the week aren't counted). Scoped to the teachers this view shows.
+    if(D.ptcWeek){
+      const wk = (D.ptcWeekSess || []).filter(x => !x.skip_reason && teacherInFilter(x.teacher, tdUi.who));
+      const LBL = { draft:"Not invited yet", invited:"Invited · no reply yet", cant:"Can't make it · needs a new time", confirmed:"Confirmed · not met yet", no_show:"Didn't come" };
+      const open = wk.filter(x => x.status !== "done");
+      metric({ k:"ptc", name:"PTC done", n: wk.length - open.length, of: wk.length, goal: 100, unit:"PTCs",
+        how:`${D.ptcWeek.name || "The latest PTC week"}: PTCs marked Done, out of every PTC booked or still to book that week. Children taken out of the week aren't counted.`,
+        missLabel:"Not done yet", miss: [...open.reduce((m, x) => { const t = `${x.teacher} · ${x.date ? "" : "no time yet · "}${LBL[x.status] || x.status}`; m.set(x.student_id, m.has(x.student_id) ? m.get(x.student_id) + " | " + t : t); return m; }, new Map())].map(([sid, note]) => ({ sid, note })) });
+    }
 
     // Achievement tests this cycle: out of every test recorded (not every student), how many came out Group 1
     const filled = v => v != null && String(v).trim() !== "" && String(v).trim() !== "—";
@@ -1957,6 +1962,14 @@ window.kumonPtcNav = function(client, role){
       tdLoad("history", async () => { D.hist = await selectAll("enrollment_monthly_history", "id,subject_enrollment_id,cycle_key,current_level,current_page,lwc", q => q.order("id")); }),
       tdLoad("projections", async () => { D.proj = await selectAll("study_projections", "subject_enrollment_id", q => q.order("subject_enrollment_id")); }),
       tdLoad("PTC", async () => { const r = await sbClient.rpc("ptc_due", { p_days_ahead: 7 }); if(r.error) throw r.error; D.due = r.data || []; }),
+      tdLoad("PTC week progress", async () => {
+        // The most recent PTC week (Dec 10): the latest one that has started, else the newest one.
+        const weeks = await selectAll("ptc_weeks", "id,name,days,closed_at,created_at", q => q.order("created_at").order("id"));
+        const first = w => ((w.days || []).map(d => d.date).filter(Boolean).sort()[0]) || "";
+        const started = weeks.filter(w => first(w) && first(w) <= todayISO()).sort((a, b) => first(a) < first(b) ? -1 : 1);
+        D.ptcWeek = started.length ? started[started.length - 1] : (weeks[weeks.length - 1] || null);
+        D.ptcWeekSess = D.ptcWeek ? await selectAll("ptc_sessions", "id,student_id,student_name,teacher,date,time,status,skip_reason", q => q.eq("week_id", D.ptcWeek.id).order("id")) : [];
+      }),
       tdLoad("PTC week", async () => { D.ptcToday = await selectAll("ptc_sessions", "id,student_id,student_name,teacher,date,time,status,family_key", q => q.eq("date", todayISO()).order("time").order("id")); }),
       tdLoad("PTC done", async () => { D.ms = await selectAll("ptc_milestones", "student_id,month_no,due_date,status,done_on", q => q.gte("done_on", monthKey() + "-01").order("student_id")); }),
       tdLoad("payments", async () => { D.rec = await selectAll("payment_receipts", "student_id,covers_month,status,created_at", q => q.gte("covers_month", monthKey() + "-01").lte("covers_month", monthEndOf(monthKey())).order("student_id").order("id")); }),
