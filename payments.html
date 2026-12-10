@@ -962,16 +962,21 @@ window.kumonPtcNav = function(client, role){
     return `${monthName} 1–${end.getDate()}, ${y}`;
   }
   // Full wording for a bill month (Nov 16), like the old monthly sheets: "October 2026 — due Oct 25 · tuition for November".
-  function shortDueLabel(ym){
+  // One-off due dates that differ from the usual 25th, keyed by coverage month (Dec 10):
+  // the December SOA (January 2027 tuition) is due Dec 15, 2026 because of the Christmas break.
+  const DUE_OVERRIDES = { "2027-01": "2026-12-15" };
+  function dueDateOf(ym){
+    if(DUE_OVERRIDES[ym]){ const [y,m,d] = DUE_OVERRIDES[ym].split("-").map(Number); return new Date(y, m-1, d); }
     const [y,m] = shiftMonth(ym, -1).split("-").map(Number);
-    return new Date(y, m-1, 25).toLocaleDateString("en-US", { month:"short", day:"numeric" });
+    return new Date(y, m-1, 25);
+  }
+  function shortDueLabel(ym){
+    return dueDateOf(ym).toLocaleDateString("en-US", { month:"short", day:"numeric" });
   }
   function tuitionForLabel(ym){ const [y,m] = ym.split("-").map(Number); return new Date(y, m-1, 1).toLocaleDateString("en-US", { month:"long" }); }
   function billFullLabel(ym){ return `${fmtBillLabel(ym)} — due ${shortDueLabel(ym)} · tuition for ${tuitionForLabel(ym)}`; }
   function dueDateLabel(ym){
-    const prev = shiftMonth(ym, -1);
-    const [y,m] = prev.split("-").map(Number);
-    return new Date(y, m-1, 25).toLocaleDateString("en-US", { month:"long", day:"numeric", year:"numeric" });
+    return dueDateOf(ym).toLocaleDateString("en-US", { month:"long", day:"numeric", year:"numeric" });
   }
   // Tuition for coverage month ym is due the 25th of the month before it (dueDateLabel above)
   // — the 10th of ym itself is roughly two weeks past that, which is when a still-unpaid
