@@ -91,9 +91,11 @@
       link = document.createElement("a"); link.className = "navbtn"; link.id = "navAnnLink"; link.href = "#announcements"; link.title = "Announcements";
       link.innerHTML = (box.querySelector(".navbtn svg") ? BELL : "") + 'Announcements<span class="badge" id="navAnnBadge" hidden></span>';
       link.addEventListener("click", function(e){ e.preventDefault(); openPanel(); });
-      var after = document.getElementById("navTodosLink");
-      if(after && after.parentNode === box) box.insertBefore(link, after.nextSibling); else box.appendChild(link);
     }
+    // Keep it right after To-dos (the page adds To-dos itself, sometimes after this link was first placed).
+    var box2 = link.parentNode || document.querySelector(".rail-pages"), after = document.getElementById("navTodosLink");
+    if(after && after.parentNode && after.nextSibling !== link) after.parentNode.insertBefore(link, after.nextSibling);
+    else if(!link.parentNode && box2) box2.appendChild(link);
     link.hidden = S.missing && !isAdmin();
     var n = unread().length, b = document.getElementById("navAnnBadge");
     if(b){ b.hidden = !n; b.textContent = n; }
@@ -322,11 +324,16 @@
   document.addEventListener("keydown", function(e){ if(e.key === "Escape" && S.panelOpen) closePanel(); });
 
   /* ---------- start: wait until the page has signed in, then check now and every 2 minutes ---------- */
+  // The menu link shows straight away (Dec 14: it used to appear a second or two after the rest of the menu);
+  // the messages themselves load as soon as the page has signed in.
+  if(readToken()) renderNav();
   var tries = 0;
   var boot = setInterval(function(){
     tries++;
-    if(appShown() && readToken()){ clearInterval(boot); renderNav(); loadAll(); setInterval(loadAll, 120000); if(location.hash === "#announcements") openPanel(); }
-    else if(tries > 600) clearInterval(boot);   // 10 minutes on the sign-in screen: stop checking
-  }, 1000);
+    if(readToken()) renderNav();
+    if(appShown() && readToken()){ clearInterval(boot); renderNav(); loadAll(); setInterval(loadAll, 120000); if(location.hash === "#announcements") openPanel();
+      setTimeout(renderNav, 1500); setTimeout(renderNav, 4000); }   // in case the page re-builds its menu after signing in
+    else if(tries > 3000) clearInterval(boot);   // 10 minutes on the sign-in screen: stop checking
+  }, 200);
   document.addEventListener("visibilitychange", function(){ if(!document.hidden) loadAll(); });
 })();
