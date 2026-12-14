@@ -1933,13 +1933,35 @@ window.kumonPtcNav = function(client, role){
   function overdueSubjects(ym){
     const rowsBy = new Map(billableStudents().map(s => [s.id, rowFor(s, ym)]));
     const out = [];
+    const subjPaidCache = new Map();
     for(const e of enrollments){
       if(e.status !== "active" || !teacherShown(e.teacher)) continue;
       const r = rowsBy.get(e.student_id); if(!r || r.status === "paid") continue;
       const s = students.find(x => x.id === e.student_id); if(!s) continue;
-      out.push({ kind:"overdue", student:s, e, status:r.status, due: tuitionRateFor(s), dueSince: dueDateLabel(ym) });
+      // Dec 14: judged per subject, from what each payment was put toward. A child who paid Math but not
+      // Reading shows only Reading as overdue (before, both subjects showed as "part paid").
+      if(!subjPaidCache.has(s.id)) subjPaidCache.set(s.id, paidBySubject(s.id, ym));
+      const rate = tuitionRateFor(s), got = subjPaidCache.get(s.id)[e.subject] || 0;
+      if(rate > 0 && got >= rate) continue;
+      out.push({ kind:"overdue", student:s, e, status: got > 0 ? "partial" : "unpaid", due: rate, dueSince: dueDateLabel(ym) });
     }
     return out;
+  }
+  // What was paid toward each active subject of one child for one month (verified payments, same as the
+  // Payments table). Money not put toward an active subject ("Unassigned", or a subject they no longer take)
+  // fills the active subjects in order.
+  function paidBySubject(studentId, ym){
+    const monthDate = monthToDate(ym);
+    const subs = [...new Set(enrollments.filter(e => e.student_id === studentId && e.status === "active").map(e => e.subject))].sort();
+    const s = students.find(x => x.id === studentId), rate = tuitionRateFor(s);
+    const got = Object.fromEntries(subs.map(k => [k, 0]));
+    let pool = 0;
+    for(const r of receipts){
+      if(r.student_id !== studentId || r.status !== "verified" || r.covers_month !== monthDate) continue;
+      for(const [k, v] of Object.entries(allocationOf(r))){ if(k in got) got[k] += Number(v || 0); else pool += Number(v || 0); }
+    }
+    for(const k of subs){ if(pool <= 0) break; const need = Math.max(0, rate - got[k]), add = Math.min(need, pool); got[k] += add; pool -= add; }
+    return got;
   }
   function absentSubjects(ym){
     const out = [];
