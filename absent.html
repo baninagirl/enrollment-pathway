@@ -1049,6 +1049,22 @@ window.kumonPtcNav = function(client, role){
 
   // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
   // and never two of the same reload running together. Stops tabs from flooding the database.
+  // Apply one live change (insert / update / delete) to a list. Returns the new list, or null if it can't be applied
+  // (then the caller does a full reload instead).
+  function rtApply(list, p, keepFn){
+    try{
+      const ev = p && p.eventType, row = p && p.new, old = p && p.old;
+      const id = (row && row.id) || (old && old.id);
+      if(!ev || !id || !Array.isArray(list)) return null;
+      if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return null;
+      const out = list.slice(), i = out.findIndex(x => x.id === id);
+      if(ev === "DELETE" || (keepFn && !keepFn(row))){ if(i >= 0) out.splice(i, 1); return out; }
+      if(i >= 0) out[i] = Object.assign({}, out[i], row); else out.push(row);
+      return out;
+    }catch(e){ console.warn("live update", e); return null; }
+  }
+  const __rtRender = {};
+  function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
   function __rtLater(key, fn){
     return () => {
@@ -1062,15 +1078,26 @@ window.kumonPtcNav = function(client, role){
     };
   }
 
+    // Data use (Dec 14): one change used to re-download every absence, subject or receipt on every open Retention page.
+    // Now the one changed row is applied from the live update (a full reload only if that can't be done), and the
+    // page re-reads everything once an hour.
+    const fullAbs = __rtLater("absence_records", async ()=>{ await loadAbsences(); render(); });
+    const fullEnr = __rtLater("subject_enrollments", async ()=>{ await loadEnrollments(); render(); });
+    const fullRec = __rtLater("payment_receipts", async ()=>{ await loadReceipts(); render(); });
     sbClient.channel("realtime:absence-records")
-      .on("postgres_changes", { event:"*", schema:"public", table:"absence_records" }, __rtLater("absence_records", async ()=>{ await loadAbsences(); render(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"absence_records" }, p => {
+        const next = rtApply(absences, p); if(!next) return fullAbs();
+        absences = next.sort((a, b) => String(b.marked_absent_at || "").localeCompare(String(a.marked_absent_at || "")) || String(a.id).localeCompare(String(b.id)));
+        rtRenderLater("abs", render);
+      })
       .subscribe();
     sbClient.channel("realtime:absent-enrollments")
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, __rtLater("subject_enrollments", async ()=>{ await loadEnrollments(); render(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { const next = rtApply(enrollments, p); if(!next) return fullEnr(); enrollments = next; rtRenderLater("enr", render); })
       .subscribe();
     sbClient.channel("realtime:absent-receipts")
-      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, __rtLater("payment_receipts", async ()=>{ await loadReceipts(); render(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", render); })
       .subscribe();
+    setInterval(() => { if(!document.hidden){ fullAbs(); fullEnr(); fullRec(); } }, 60 * 60 * 1000);
   }
 
   async function loadStudents(){

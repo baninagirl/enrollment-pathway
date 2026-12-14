@@ -1637,6 +1637,22 @@ window.kumonPtcNav = function(client, role){
     window.addEventListener("hashchange", () => { if(draftTouched && !confirm("You have unsaved changes to this projection. Leave without saving?")){ history_back_guard(); return; } route(); });
   // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
   // and never two of the same reload running together. Stops tabs from flooding the database.
+  // Apply one live change (insert / update / delete) to a list. Returns the new list, or null if it can't be applied
+  // (then the caller does a full reload instead).
+  function rtApply(list, p, keepFn){
+    try{
+      const ev = p && p.eventType, row = p && p.new, old = p && p.old;
+      const id = (row && row.id) || (old && old.id);
+      if(!ev || !id || !Array.isArray(list)) return null;
+      if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return null;
+      const out = list.slice(), i = out.findIndex(x => x.id === id);
+      if(ev === "DELETE" || (keepFn && !keepFn(row))){ if(i >= 0) out.splice(i, 1); return out; }
+      if(i >= 0) out[i] = Object.assign({}, out[i], row); else out.push(row);
+      return out;
+    }catch(e){ console.warn("live update", e); return null; }
+  }
+  const __rtRender = {};
+  function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
   function __rtLater(key, fn){
     return () => {
@@ -1650,14 +1666,29 @@ window.kumonPtcNav = function(client, role){
     };
   }
 
+    const fullProj = __rtLater("study_projections", async () => { await loadProjections(); if(!currentEnrollmentId()) renderList(); });
+    const fullStu = __rtLater("students", async () => { try{ students = await selectAll("students", "id,name,first_name,last_name,age_grade,first_day,status", q => q.order("id")); studentById = new Map(students.map(s => [s.id, s])); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); });
+    const fullEnr = __rtLater("subject_enrollments", async () => { try{ enrollments = await loadEnrollmentRows(); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); });
     sbClient.channel("realtime:projection-page")
-      .on("postgres_changes", { event:"*", schema:"public", table:"study_projections" }, __rtLater("study_projections", async () => { await loadProjections(); if(!currentEnrollmentId()) renderList(); }))
+      // Data use (Dec 14): one saved projection, grade or subject used to re-download all of them on every open
+      // Projection page. Now the one changed row is applied from the live update (a full reload only if that can't
+      // be done), and the page re-reads everything once an hour. (The students listener was also there twice.)
+      .on("postgres_changes", { event:"*", schema:"public", table:"study_projections" }, p => {
+        const next = rtApply(projections, p); if(!next) return fullProj();
+        projections = next; rtRenderLater("proj", () => { if(!currentEnrollmentId()) renderList(); });
+      })
       // A grade changed on Student Roster shows here right away (grade lives on the student record).
-      .on("postgres_changes", { event:"*", schema:"public", table:"students" }, __rtLater("students", async () => { try{ students = await selectAll("students", "id,name,first_name,last_name,age_grade,first_day,status", q => q.order("id")); studentById = new Map(students.map(s => [s.id, s])); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); }))
-      // A grade changed on Student Roster shows here right away (grade lives on the student record).
-      .on("postgres_changes", { event:"*", schema:"public", table:"students" }, __rtLater("students", async () => { try{ students = await selectAll("students", "id,name,first_name,last_name,age_grade,first_day,status", q => q.order("id")); studentById = new Map(students.map(s => [s.id, s])); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); }))
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, __rtLater("subject_enrollments", async () => { try{ enrollments = await loadEnrollmentRows(); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"students" }, p => {
+        const next = rtApply(students, p); if(!next) return fullStu();
+        students = next; studentById = new Map(students.map(s => [s.id, s]));
+        rtRenderLater("stu", () => { if(!currentEnrollmentId()) renderList(); });
+      })
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => {
+        const next = rtApply(enrollments, p, r => (r.status || "active") === "active"); if(!next) return fullEnr();
+        enrollments = next; rtRenderLater("enr", () => { if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); });
+      })
       .subscribe();
+    setInterval(() => { if(!document.hidden){ fullProj(); fullStu(); fullEnr(); } }, 60 * 60 * 1000);
   }
   let lastHash = "";
   function history_back_guard(){ window.history.replaceState(null, "", lastHash || "#"); }
