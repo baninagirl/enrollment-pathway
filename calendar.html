@@ -1072,10 +1072,28 @@ window.kumonPtcNav = function(client, role){
   // Live updates from other teachers come in bursts (a roster edit, ten ticks in a row): gather them for a moment and
   // reload once, instead of reloading and redrawing the whole Calendar for every single change.
   const calReloadKinds = new Set(); let calReloadTimer = null;
+  // Apply one live change (insert / update / delete) to the list on screen. Returns false if it can't be applied.
+  let calPatchTimer = null;
+  function calPatch(kind, p){
+    try{
+      const ev = p && p.eventType, row = p && p.new, old = p && p.old;
+      const id = (row && row.id) || (old && old.id); if(!ev || !id) return false;
+      const list = kind === "schedules" ? schedules : enrollments;
+      const i = list.findIndex(x => x.id === id);
+      const keep = ev !== "DELETE" && row && (row.status || "active") === "active";
+      if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return false;
+      if(keep){ if(i >= 0) list[i] = row; else list.push(row); }
+      else if(i >= 0) list.splice(i, 1);
+      if(kind === "schedules") schedules = list.slice().sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      clearTimeout(calPatchTimer); calPatchTimer = setTimeout(() => renderCalendar(), 400);
+      return true;
+    }catch(e){ console.warn("live update", e); return false; }
+  }
   function calReload(kind){
     calReloadKinds.add(kind); clearTimeout(calReloadTimer);
     calReloadTimer = setTimeout(async () => {
       const kinds = new Set(calReloadKinds); calReloadKinds.clear();
+      if(kinds.has("full")){ kinds.add("schedules"); kinds.add("enrollments"); }
       await Promise.all([kinds.has("schedules") && loadSchedules(), kinds.has("enrollments") && loadEnrollments(), kinds.has("attendance") && loadAttendance(), kinds.has("moves") && loadMoves()].filter(Boolean));
       renderCalendar();
     }, 1500);
@@ -1101,12 +1119,16 @@ window.kumonPtcNav = function(client, role){
         .subscribe();
     }
 
+    // Data use (Dec 14): a change to one schedule or one subject used to re-download every active schedule (~500 KB)
+    // and every active subject (~950 KB) on every open Calendar. Now the one changed row is applied straight from the
+    // live update. A full re-read still happens once an hour (and when a live update can't be applied), so nothing drifts.
     sbClient.channel("realtime:calendar-schedules")
-      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, () => calReload("schedules"))
+      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, p => { if(!calPatch("schedules", p)) calReload("schedules"); })
       .subscribe();
     sbClient.channel("realtime:calendar-enrollments")
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, () => calReload("enrollments"))
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { if(!calPatch("enrollments", p)) calReload("enrollments"); })
       .subscribe();
+    setInterval(() => { if(!document.hidden) calReload("full"); }, 60 * 60 * 1000);
     sbClient.channel("realtime:calendar-moves")
       .on("postgres_changes", { event:"*", schema:"public", table:"schedule_moves" }, () => calReload("moves"))
       .subscribe();
