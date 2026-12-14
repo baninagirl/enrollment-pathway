@@ -1959,6 +1959,15 @@ window.kumonPtcNav = function(client, role){
       }else if(existing){
         res = await sbClient.from("schedules").update({ slots, status:"active" }).eq("id", existing.id).select("id");
       }else{
+        // A retry after a dropped reply may find the first insert did save (Dec 14): update that row instead of adding another.
+        const { data: found, error: findErr } = await sbClient.from("schedules").select("id").eq("subject_enrollment_id", enrollmentId).eq("status", "active").order("id").limit(1);
+        if(findErr) return findErr.message || "error";
+        if(found && found.length){
+          res = await sbClient.from("schedules").update({ slots, status:"active" }).eq("id", found[0].id).select("id");
+          if(res.error) return res.error.message || "error";
+          if(!res.data || !res.data.length) return "the database didn't allow this change";
+          return null;
+        }
         res = await sbClient.from("schedules").insert({
           student_id: studentId, student_name: studentName, subject_enrollment_id: enrollmentId,
           slots, status:"active", start_date: new Date().toISOString().slice(0,10)
@@ -2338,6 +2347,13 @@ window.kumonPtcNav = function(client, role){
     const cycleKey = openKey();
     const cycleLabel = monthLabel(monthFromKey(cycleKey));
     const nextLabel = monthLabel(monthFromKey(nextKey(cycleKey)));
+    // Read this month's archive fresh (Dec 14): if the monthly history hadn't loaded, a close-out that stopped partway
+    // would look brand new and archive the same children a second time.
+    {
+      const { data: archivedNow, error: archErr } = await fetchAll("enrollment_monthly_history", "*", q => q.eq("cycle_key", cycleKey).order("id"));
+      if(archErr){ alert("Couldn't check what's already archived for " + cycleLabel + " (connection problem), so nothing was closed out.\n\nCheck the connection and try again."); return; }
+      history = history.filter(h => h.cycle_key !== cycleKey).concat(archivedNow || []);
+    }
     const candidates = openCloseOutCandidates();
     // Resuming a close-out that stopped partway: some subjects are archived already, the open month didn't move.
     const archivedBefore = history.filter(h => h.cycle_key === cycleKey);
@@ -2589,11 +2605,17 @@ window.kumonPtcNav = function(client, role){
       }
       // Ticks saved on Nov 18-19 used the subject's own id: read those under child + subject too.
       const byId = new Map(enrollments.map(e => [String(e.id), e.student_id + "|" + e.subject]));
-      REP.checks = new Map((data || []).map(x => [byId.get(String(x.ref)) || x.ref, x])); REP.missing = false;
-    }catch(e){ REP.missing = /reporting_checks|schema cache|does not exist/i.test(String(e.message || "")); if(!REP.missing) console.warn("reporting checks", e); }
+      REP.checks = new Map((data || []).map(x => [byId.get(String(x.ref)) || x.ref, x])); REP.missing = false; REP.failed = false;
+    }catch(e){
+      // A failed read must never leave the previous month's ticks on screen as this month's (Dec 14).
+      REP.checks = new Map();
+      REP.missing = /reporting_checks|schema cache|does not exist/i.test(String(e.message || ""));
+      REP.failed = !REP.missing; if(REP.failed) console.warn("reporting checks", e);
+    }
     REP.month = month; REP.loading = false; renderReport();
   }
   async function toggleRepCheck(month, ref){
+    if(REP.failed || REP.month !== month) return;   // ticks didn't load for this month: don't guess
     const busyKey = "input" + "|" + month + "|" + ref; if(REP_BUSY.has(busyKey)) return; REP_BUSY.add(busyKey);
     try{ await toggleRepCheckNow(month, ref); } finally { REP_BUSY.delete(busyKey); }
   }
@@ -2627,9 +2649,10 @@ window.kumonPtcNav = function(client, role){
     if(REP.month !== month && !REP.loading) loadRepChecks(month);
     const done = rows.filter(r => REP.checks.has(repRefOf(r))).length, n = rows.length;
     if(bar){ bar.hidden = false; bar.innerHTML = REP.missing ? `<div class="banner">Reporting ticks need phase150-reporting-checks.sql to be run in Supabase first.</div>`
+      : REP.failed ? `<div class="banner">Reporting ticks didn’t load (connection problem), so they’re hidden instead of showing the wrong month’s. <button type="button" class="btn sm" data-action="rep-retry">Try again</button></div>`
       : `<div class="rep-prog"><b>${done} / ${n}</b><span class="rep-track"><i style="width:${n ? Math.round(done / n * 100) : 0}%"></i></span><span>KSIS reported</span></div>
          <div class="seg"><button class="${!REP.todo ? "active" : ""}" data-action="rep-filter" data-v="all">All</button><button class="${REP.todo ? "active" : ""}" data-action="rep-filter" data-v="todo">Not reported yet</button></div>`; }
-    return REP.todo ? rows.filter(r => !REP.checks.has(repRefOf(r))) : rows;
+    return REP.todo && !REP.failed ? rows.filter(r => !REP.checks.has(repRefOf(r))) : rows;
   }
   function reportRowHtml(r, idx, editable){
     return `
@@ -3617,6 +3640,7 @@ window.kumonPtcNav = function(client, role){
     else if(action === "rep-today"){ viewMonth = monthFromKey(openKey()); renderBoth(); }
     else if(action === "close-out-month"){ await closeOutMonth(); }
     else if(action === "rep-toggle"){ REP.on = !REP.on; try{ localStorage.setItem("kumonReportingTime", REP.on ? "1" : "0"); }catch(_){ } renderReport(); }
+    else if(action === "rep-retry"){ REP.month = null; REP.failed = false; renderReport(); }
     else if(action === "rep-filter"){ REP.todo = btn.dataset.v === "todo"; renderReport(); }
     else if(action === "rep-hl"){ setRepHL(btn.dataset.ref); }
     else if(action === "rep-tick"){ toggleRepCheck(monthKeyOf(viewMonth), btn.dataset.ref); }

@@ -1685,6 +1685,11 @@ window.kumonPtcNav = function(client, role){
     logHistory("ptc_status", `PTC week meeting ${status === "done" ? "done" : "— didn't come"}: ${displayName(P.student.id, P.student.name)}`, P.student.id, null);
     // A meeting held also counts for this child's first-year PTC that's due by then (or within 2 weeks after) — same rule as the PTC page.
     if(status === "done" && isNewForPtc()){
+      // Read this child's first-year PTCs fresh first (Dec 14): if they hadn't loaded, the save below would treat
+      // them as empty and overwrite earlier PTC notes.
+      const fresh = await sbClient.from("ptc_milestones").select("*").eq("student_id", P.student.id);
+      if(fresh.error){ alert("The meeting is saved, but this child's first-year PTCs couldn't be checked (connection problem), so they weren't marked done.\n\nRefresh the page and press Save note again."); return true; }
+      P.milestones = fresh.data || [];
       const limit = addDays(x.date || todayISO(), 14), rows = [];
       for(const n of PTC_MONTHS){
         const m = P.milestones.find(y => y.month_no === n);

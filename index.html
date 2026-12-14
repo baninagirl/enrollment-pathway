@@ -1759,12 +1759,18 @@ window.kumonPtcNav = function(client, role){
       }
       // Roster ticks saved on Nov 18-19 used the subject's own id: read those as child + subject too.
       const byId = new Map(STATE.enrollments.map(e => [String(e.id), e.studentId + "|" + e.subject]));
-      REP.checks = new Map((data || []).map(r => [repKey(r.kind, r.month_key, byId.get(String(r.ref)) || r.ref), r])); REP.month = month; REP.missing = false;
-    }catch(e){ REP.missing = /reporting_checks|schema cache|does not exist/i.test(String(e.message || "")); REP.month = month; if(!REP.missing) console.warn("reporting checks", e); }
+      REP.checks = new Map((data || []).map(r => [repKey(r.kind, r.month_key, byId.get(String(r.ref)) || r.ref), r])); REP.month = month; REP.missing = false; REP.failed = false;
+    }catch(e){
+      // A failed read must never show every child as "not done" (Dec 14): hide the ticks and say so instead.
+      REP.checks = new Map(); REP.month = month;
+      REP.missing = /reporting_checks|schema cache|does not exist/i.test(String(e.message || ""));
+      REP.failed = !REP.missing; if(REP.failed) console.warn("reporting checks", e);
+    }
     REP.loading = false;
     setTimeout(onData, 0);   // re-render on the next frame, never in the middle of a render
   }
   async function toggleRepCheck(kind, month, ref){
+    if(REP.failed || REP.month !== month) return;   // ticks didn't load for this month: don't guess
     const busyKey = kind + "|" + month + "|" + ref; if(REP_BUSY.has(busyKey)) return; REP_BUSY.add(busyKey);
     try{ await toggleRepCheckNow(kind, month, ref); } finally { REP_BUSY.delete(busyKey); }
   }
@@ -3134,9 +3140,10 @@ window.kumonPtcNav = function(client, role){
     if(repOn && REP.month !== monthKey && !REP.loading) loadRepChecks(monthKey);
     const repDone = kind => rows.filter(r => REP.checks.has(repKey(kind, monthKey, repRef(r)))).length;
     const repBar = repOn ? (REP.missing ? `<div class="banner" style="margin-bottom:10px;">Reporting ticks need phase150-reporting-checks.sql to be run in Supabase first.</div>`
+      : REP.failed ? `<div class="banner" style="margin-bottom:10px;">Reporting ticks didn’t load (connection problem), so they’re hidden instead of showing the wrong month’s. <button type="button" class="btn sm" data-action="rep-retry">Try again</button></div>`
       : `<div class="rep-bar">${[["ksis","KSIS approved"],["dt","DT results reported"],["input","KSIS reported"]].map(([k, l]) => { const d = repDone(k), n = rows.length; return `<div class="rep-prog"><b>${d} / ${n}</b><span class="rep-track"><i style="width:${n ? Math.round(d / n * 100) : 0}%"></i></span><span>${l}</span></div>`; }).join("")}
           <div class="seg"><button class="${!REP.todo ? "active" : ""}" data-action="rep-filter" data-v="all">All</button><button class="${REP.todo ? "active" : ""}" data-action="rep-filter" data-v="todo">Not done yet</button></div></div>`) : "";
-    if(repOn && REP.todo) for(let i = rows.length - 1; i >= 0; i--){ const rf = repRef(rows[i]); if(["ksis","dt","input"].every(k => REP.checks.has(repKey(k, monthKey, rf)))) rows.splice(i, 1); }
+    if(repOn && REP.todo && !REP.failed) for(let i = rows.length - 1; i >= 0; i--){ const rf = repRef(rows[i]); if(["ksis","dt","input"].every(k => REP.checks.has(repKey(k, monthKey, rf)))) rows.splice(i, 1); }
     const repHead = repOn ? `<th class="rep-ck" title="KSIS approved">Approved</th><th class="rep-ck" title="DT results reported">DT results</th><th class="rep-ck" title="KSIS reported">KSIS</th>` : "";
     // Reporting time: the whole row fits without scrolling sideways (Nov 24) — compact rows, short headers, full width.
     const H = (long, short) => repOn ? `<th title="${long}">${short}</th>` : `<th>${long}</th>`;
@@ -5731,6 +5738,7 @@ window.kumonPtcNav = function(client, role){
     else if(a === "open-add-subject"){ openAddSubjectModal(el.dataset.id); }
     else if(a === "delete-student"){ openDeleteConfirm("student", el.dataset.id); }
     else if(a === "rep-toggle"){ REP.on = !REP.on; try{ localStorage.setItem("kumonReportingTime", REP.on ? "1" : "0"); }catch(_){ } renderStudents(); }
+    else if(a === "rep-retry"){ REP.month = null; REP.failed = false; renderStudents(); }
     else if(a === "rep-filter"){ REP.todo = el.dataset.v === "todo"; renderStudents(); }
     else if(a === "rep-tick"){ toggleRepCheck(el.dataset.kind, el.dataset.month, el.dataset.ref); }
     else if(a === "ns-hl"){ nsHL = nsHL === el.dataset.ref ? null : el.dataset.ref; try{ nsHL ? localStorage.setItem("kumonNewStudentsHL", nsHL) : localStorage.removeItem("kumonNewStudentsHL"); }catch(_){ } renderStudents(); }

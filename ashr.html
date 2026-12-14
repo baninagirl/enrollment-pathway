@@ -1205,12 +1205,16 @@ window.kumonPtcNav = function(client, role){
 
   // ---------- Data ----------
   async function loadAll(){
+    // The saved cutoff decides what Lock in saves (Dec 14): if this read fails, the page must not quietly guess the
+    // cutoff from today's date, so the failure is shown and Lock in stops (loadFail is checked there).
+    let settingsFailed = false;
     try{
-      const { data: tg } = await sbClient.from("settings").select("id,value").in("id", ["teacher_groups", "ashr_cycle"]);
+      const { data: tg, error: tgErr } = await sbClient.from("settings").select("id,value").in("id", ["teacher_groups", "ashr_cycle"]);
+      if(tgErr) throw tgErr;
       const g = (tg || []).find(x => x.id === "teacher_groups"), c = (tg || []).find(x => x.id === "ashr_cycle");
       teacherGroups = g && g.value && Array.isArray(g.value.groups) ? g.value.groups.filter(x => x && Array.isArray(x.teachers)) : [];
       if(c && c.value && /^\d{4}-(02|08)$/.test(c.value.cycle || "")) activeCycle = c.value.cycle;
-    }catch(_){ }
+    }catch(_){ settingsFailed = true; }
     const [e, s] = await Promise.all([
       fetchAll("subject_enrollments", "id,student_id,student_name,subject,teacher,lwc,current_level,current_page,award,status", q => q.eq("status","active")),
       fetchAll("students", "id,name,first_name,last_name,age_grade")
@@ -1220,6 +1224,7 @@ window.kumonPtcNav = function(client, role){
     // A failed load must never look normal (Nov 20): without the saved awards the page would fall back to the Roster's
     // Award, and Lock in could overwrite the real August 2026 record. So a failure is shown, and editing and Lock in stop.
     loadFail = new Set();
+    if(settingsFailed) loadFail.add("current cutoff");
     try{ locked = await fetchAll("ashr_awards", "*"); lockedMissing = false; }
     catch(err){ locked = []; lockedMissing = /ashr_awards|schema cache|does not exist/i.test(String(err.message || "")); if(!lockedMissing) loadFail.add("saved awards"); }
     try{ const pj = await fetchAll("study_projections", "*"); plans = new Map(pj.filter(p => p.subject_enrollment_id).map(p => [p.subject_enrollment_id, p])); }catch(_){ plans = new Map(); loadFail.add("projections"); }

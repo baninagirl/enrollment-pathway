@@ -2029,7 +2029,24 @@ window.kumonPtcNav = function(client, role){
       subject_enrollment_ids: [e.id],
       marked_absent_by: currentUser ? currentUser.email : null
     }));
-    const ins = await retry(() => sbClient.from("absence_records").insert(records).select("id"));
+    // A retry after a dropped reply may find the first try did save (Dec 14): use those records instead of saving them twice.
+    let tries = 0;
+    const ins = await retry(async () => {
+      if(tries++){
+        const chk = await sbClient.from("absence_records").select("id,subject_enrollment_ids,marked_absent_at").eq("student_id", studentId).is("resumed_at", null);
+        if(chk.error) return chk;
+        // only records this save just made (the last few minutes), never an older absence
+        const saved = (chk.data || []).filter(r => Date.now() - new Date(r.marked_absent_at).getTime() < 5 * 60000 && (r.subject_enrollment_ids || []).some(id => ids.includes(id))).slice(0, records.length);
+        if(saved.length >= records.length) return { data: saved.map(r => ({ id: r.id })), error: null };
+        if(saved.length){
+          const have = new Set(saved.flatMap(r => r.subject_enrollment_ids || []));
+          const rest = records.filter(r => !have.has(r.subject_enrollment_ids[0]));
+          const more = await sbClient.from("absence_records").insert(rest).select("id");
+          return more.error ? more : { data: [...saved.map(r => ({ id: r.id })), ...(more.data || [])], error: null };
+        }
+      }
+      return sbClient.from("absence_records").insert(records).select("id");
+    });
     if(ins.error || !ins.data || ins.data.length !== records.length){
       const cleaned = await undoAbsenceRecords((ins.data || []).map(r => r.id));
       if(!cleaned){ alert("Couldn't mark absent, and part of it was saved: an absence record was made but the subjects are still active.\n\nOpen the Absent tab and resume this child to clear it, then try again."); await loadAbsences(); render(); return; }
@@ -2914,7 +2931,10 @@ window.kumonPtcNav = function(client, role){
   function absenceSummaryHtml(studentId){
     const a = openAbsences().find(x => x.student_id === studentId);
     if(!a) return "";
-    const catchUpYm = shiftMonth(a.last_paid_month, 1);
+    // The month they pay to come back (Dec 14, same rule as Retention and auto-resume): this month's bill, or the
+    // first month after their last paid one if that's later (marked absent ahead of time).
+    const firstUnpaid = shiftMonth(a.last_paid_month, 1), nowYm = monthDefault();
+    const catchUpYm = firstUnpaid > nowYm ? firstUnpaid : nowYm;
     const due = tuitionDueForAbsence(a);
     const paid = paidForAbsence(a, catchUpYm);   // only what was paid for the absent subject(s), same as auto-resume
     const balance = due - paid;

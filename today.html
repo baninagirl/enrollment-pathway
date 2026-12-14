@@ -1541,9 +1541,21 @@ window.kumonPtcNav = function(client, role){
       const wk = (D.ptcWeekSess || []).filter(x => !x.skip_reason && teacherInFilter(x.teacher, tdUi.who));
       const LBL = { draft:"Not invited yet", invited:"Invited · no reply yet", cant:"Can't make it · needs a new time", confirmed:"Confirmed · not met yet", no_show:"Didn't come" };
       const open = wk.filter(x => x.status !== "done");
-      metric({ k:"ptc", name:"PTC done", n: wk.length - open.length, of: wk.length, goal: 100, unit:"PTCs",
-        how:`${D.ptcWeek.name || "The latest PTC week"}: PTCs marked Done, out of every PTC booked or still to book that week. Children taken out of the week aren't counted.`,
-        missLabel:"Not done yet", miss: [...open.reduce((m, x) => { const t = `${x.teacher} · ${x.date ? "" : "no time yet · "}${LBL[x.status] || x.status}`; m.set(x.student_id, m.has(x.student_id) ? m.get(x.student_id) + " | " + t : t); return m; }, new Map())].map(([sid, note]) => ({ sid, note })) });
+      // Children with no PTC booked yet count too (Dec 14), like on the PTC page: every active child + teacher pair
+      // that has nothing in this week (booked or taken out), or the card could say "Goal met" too early.
+      const inWeek = new Set((D.ptcWeekSess || []).map(x => x.student_id + "|" + x.teacher));
+      const unbooked = new Map();
+      for(const e of D.enr){
+        if(!e.teacher || !e.student_id || !teacherInFilter(e.teacher, tdUi.who)) continue;
+        const st = studentById.get(e.student_id); if(st && st.status === "not_enrolled") continue;
+        const k = e.student_id + "|" + e.teacher;
+        if(!inWeek.has(k) && !unbooked.has(k)) unbooked.set(k, { student_id: e.student_id, teacher: e.teacher });
+      }
+      const missMap = open.reduce((m, x) => { const t = `${x.teacher} · ${x.date ? "" : "no time yet · "}${LBL[x.status] || x.status}`; m.set(x.student_id, m.has(x.student_id) ? m.get(x.student_id) + " | " + t : t); return m; }, new Map());
+      for(const u of unbooked.values()){ const t = `${u.teacher} · Not booked yet`; missMap.set(u.student_id, missMap.has(u.student_id) ? missMap.get(u.student_id) + " | " + t : t); }
+      metric({ k:"ptc", name:"PTC done", n: wk.length - open.length, of: wk.length + unbooked.size, goal: 100, unit:"PTCs",
+        how:`${D.ptcWeek.name || "The latest PTC week"}: PTCs marked Done, out of every PTC booked or still to book that week (children with no PTC booked yet count too). Children taken out of the week aren't counted.`,
+        missLabel:"Not done yet", miss: [...missMap].map(([sid, note]) => ({ sid, note })) });
     }
 
     // Achievement tests this cycle: out of every test recorded (not every student), how many came out Group 1
