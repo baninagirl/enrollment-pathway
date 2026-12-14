@@ -1549,6 +1549,22 @@ window.kumonPtcNav = function(client, role){
   // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
   // and never two of the same reload running together. Stops tabs from flooding the database.
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
+  // Apply one live change (insert / update / delete) to a list. Returns the new list, or null if it can't be applied
+  // (then the caller does a full reload instead).
+  function rtApply(list, p, sortFn){
+    try{
+      const ev = p && p.eventType, row = p && p.new, old = p && p.old;
+      const id = (row && row.id) || (old && old.id);
+      if(!ev || !id || !Array.isArray(list)) return null;
+      if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return null;
+      const out = list.slice(), i = out.findIndex(x => x.id === id);
+      if(ev === "DELETE"){ if(i >= 0) out.splice(i, 1); return out; }
+      if(i >= 0) out[i] = Object.assign({}, out[i], row); else { out.push(row); if(sortFn) out.sort(sortFn); }
+      return out;
+    }catch(e){ console.warn("live update", e); return null; }
+  }
+  const __rtRender = {};
+  function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   function __rtLater(key, fn){
     return () => {
       clearTimeout(__rtTimers[key]);
@@ -1561,20 +1577,38 @@ window.kumonPtcNav = function(client, role){
     };
   }
 
+    // Data use (Dec 14): one edit anywhere used to make every open Roster re-download every subject, schedule,
+    // monthly record or receipt (well over 1 MB each time). Now the one changed row is applied from the live update.
+    // If a live update can't be applied, it falls back to the full reload; and the page re-reads everything once an hour.
+    const fullEnr = __rtLater("subject_enrollments", async ()=>{ await loadEnrollments(); renderBoth(); });
+    const fullSch = __rtLater("schedules", async ()=>{ await loadSchedules(); });
+    const fullHist = __rtLater("enrollment_monthly_history", async ()=>{ await loadHistory(); if(viewMode==="report") renderReport(); });
+    const fullRec = __rtLater("payment_receipts", async ()=>{ await loadReceipts(); renderBoth(); });
     sbClient.channel("realtime:subject_enrollments")
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, __rtLater("subject_enrollments", async ()=>{ await loadEnrollments(); renderBoth(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => {
+        const next = rtApply(enrollments, p, (a, b) => String(a.student_name || "").localeCompare(String(b.student_name || "")) || String(a.id).localeCompare(String(b.id)));
+        if(!next) return fullEnr();
+        enrollments = next;
+        const validIds = new Set(enrollments.map(e => e.id)); [...selectedIds].forEach(id => { if(!validIds.has(id)) selectedIds.delete(id); });
+        rtRenderLater("enr", renderBoth);
+      })
       .subscribe();
     sbClient.channel("realtime:roster-schedules")
-      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, __rtLater("schedules", async ()=>{ await loadSchedules(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, p => { const next = rtApply(schedules, p); if(!next) return fullSch(); schedules = next; })
       .subscribe();
     sbClient.channel("realtime:enrollment-history")
-      .on("postgres_changes", { event:"*", schema:"public", table:"enrollment_monthly_history" }, __rtLater("enrollment_monthly_history", async ()=>{ await loadHistory(); if(viewMode==="report") renderReport(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"enrollment_monthly_history" }, p => {
+        const next = rtApply(history, p, (a, b) => String(b.cycle_key || "").localeCompare(String(a.cycle_key || "")) || String(a.id).localeCompare(String(b.id)));
+        if(!next) return fullHist();
+        history = next; rtRenderLater("hist", () => { if(viewMode === "report") renderReport(); });
+      })
       .subscribe();
+    setInterval(() => { if(!document.hidden){ fullEnr(); fullSch(); fullHist(); fullRec(); } }, 60 * 60 * 1000);
     // So the PAID tag flips the moment a receipt gets verified in Payments, without anyone
     // needing to reload Roster — "payment verification automatically renews the tag" only
     // actually feels automatic if it shows up live like this.
     sbClient.channel("realtime:roster-payment-receipts")
-      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, __rtLater("payment_receipts", async ()=>{ await loadReceipts(); renderBoth(); }))
+      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", renderBoth); })
       .subscribe();
   }
 
