@@ -327,6 +327,12 @@
   .stat .l{ font-size:12px; color:var(--ink-muted); font-weight:600; }
   .stat.warn .n{ color:var(--warn); }
   .stat.bad .n{ color:var(--bad); }
+  /* Dec 14: a card you can click opens the students it counts */
+  button.stat{ font:inherit; text-align:left; cursor:pointer; color:inherit; transition:border-color .15s, box-shadow .15s; }
+  button.stat:hover{ border-color:var(--accent, #3b5bdb); box-shadow:var(--shadow); }
+  button.stat:focus-visible{ outline:2px solid var(--accent, #3b5bdb); outline-offset:2px; }
+  button.stat.on{ border-color:var(--accent, #3b5bdb); box-shadow:inset 0 0 0 1px var(--accent, #3b5bdb); }
+  button.stat:active{ transform:scale(.98); }
 
   .cal-toolbar{ display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:10px; }
   .cal-nav{ display:flex; align-items:center; gap:8px; }
@@ -793,7 +799,7 @@ window.kumonPtcNav = function(client, role){
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="reviewCard">
         <div class="card-head"><h3>Pending receipt review</h3><span class="pill pending" id="reviewCountBadge"></span></div>
         <div id="reviewPause"></div>
         <div id="reviewBulk" class="review-bulk" hidden></div>
@@ -806,6 +812,8 @@ window.kumonPtcNav = function(client, role){
         <div class="card-head">
           <h3 id="unpaidTitle">Unpaid</h3>
           <span class="muted" id="unpaidCount" style="font-size:12.5px;"></span>
+          <span style="flex:1"></span>
+          <div class="seg" id="unpaidKindSeg"><button data-action="unpaid-kind" data-v="all">All</button><button data-action="unpaid-kind" data-v="overdue">Overdue</button><button data-action="unpaid-kind" data-v="absent">Absent</button></div>
         </div>
         <p class="hint" style="padding:10px 16px 0;">One row per subject. <b>Overdue</b> = an active subject whose tuition for this month isn't fully paid yet (part paid shows as "Overdue · part paid"). <b>Absent</b> = a subject a teacher marked absent from this month — it stays on this month's list so the report is complete. Some families just pay late, so only use "Mark absent" once you know they're not continuing.</p>
         <div class="table-scroll">
@@ -879,6 +887,7 @@ window.kumonPtcNav = function(client, role){
   let selectedMonth = monthDefault(); // "YYYY-MM"
   let showOutstanding = false;   // the center-wide outstanding total stays hidden until someone clicks Show (back to hidden on reload)
   let groupView = false;
+  let unpaidKind = "all";   // Unpaid tab: "all" | "overdue" | "absent" (Dec 14, set by the cards or the switch)
   // SOA 1–4 ticks for the billing month on screen (phase108): "studentId|n" → true. Selection for bulk ticking.
   let soaMonth = null, soaTicks = new Set(), soaLoading = false;
   const soaSelected = new Set();
@@ -2444,13 +2453,14 @@ window.kumonPtcNav = function(client, role){
     // Total amount due is an admin/superadmin number — a teacher gets everything else on
     // this row (who's unpaid, what needs review, who's overdue) but not the center-wide peso total,
     // which only Nina's and Grace's accounts get (see OUTSTANDING_EMAILS; even other admins/superadmins don't).
+    const onCard = k => pageView === "unpaid" && unpaidKind === k ? " on" : "";
     $("#statsRow").innerHTML = `
       ${canViewOutstanding ? `<div class="stat"><div class="n out-n">${showOutstanding ? peso(outstanding) : "₱ ••••••"}</div><div class="l" style="display:flex; align-items:center; gap:8px;">Outstanding this month <button type="button" class="btn sm ghost" data-action="toggle-outstanding" style="padding:2px 10px;">${showOutstanding ? "Hide" : "Show"}</button></div></div>` : ""}
-      <div class="stat ${overdueN + absentN ? "bad" : ""}"><div class="n">${overdueN + absentN}</div><div class="l">Unpaid (by subject) · overdue + absent</div></div>
-      <div class="stat ${overdueN ? (pastTenth ? "bad" : "warn") : ""}"><div class="n">${overdueN}</div><div class="l">Overdue (by subject) · not paid yet</div></div>
-      <div class="stat ${absentN ? "warn" : ""}"><div class="n">${absentN}</div><div class="l">Absent (by subject) · marked absent this month</div></div>
-      <div class="stat ${pendingReview ? "warn" : ""}"><div class="n">${pendingReview}</div><div class="l">Receipts to review</div></div>
-      <div class="stat"><div class="n">${billingGroups.length}</div><div class="l">Billing groups</div></div>
+      <button type="button" class="stat ${overdueN + absentN ? "bad" : ""}${onCard("all")}" data-action="stat-open" data-card="all" title="Show these subjects"><div class="n">${overdueN + absentN}</div><div class="l">Unpaid (by subject) · overdue + absent</div></button>
+      <button type="button" class="stat ${overdueN ? (pastTenth ? "bad" : "warn") : ""}${onCard("overdue")}" data-action="stat-open" data-card="overdue" title="Show these subjects"><div class="n">${overdueN}</div><div class="l">Overdue (by subject) · not paid yet</div></button>
+      <button type="button" class="stat ${absentN ? "warn" : ""}${onCard("absent")}" data-action="stat-open" data-card="absent" title="Show these subjects"><div class="n">${absentN}</div><div class="l">Absent (by subject) · marked absent this month</div></button>
+      <button type="button" class="stat ${pendingReview ? "warn" : ""}" data-action="stat-open" data-card="review" title="Show the receipts waiting for review"><div class="n">${pendingReview}</div><div class="l">Receipts to review</div></button>
+      <button type="button" class="stat${groupView && pageView === "month" ? " on" : ""}" data-action="stat-open" data-card="groups" title="Show the payments by billing group"><div class="n">${billingGroups.length}</div><div class="l">Billing groups</div></button>
     `;
   }
 
@@ -2594,6 +2604,7 @@ window.kumonPtcNav = function(client, role){
 
   function filteredUnpaidRows(){
     let rows = unpaidSubjects(selectedMonth);
+    if(unpaidKind !== "all") rows = rows.filter(x => x.kind === unpaidKind);
     if(filters.search.trim()){
       const q = filters.search.trim().toLowerCase();
       rows = rows.filter(x => displayName(x.student).toLowerCase().includes(q));
@@ -2624,11 +2635,12 @@ window.kumonPtcNav = function(client, role){
     renderOwingTable();
     const rows = filteredUnpaidRows();
     const nO = rows.filter(x => x.kind === "overdue").length, nA = rows.length - nO;
+    document.querySelectorAll("#unpaidKindSeg button").forEach(b => b.classList.toggle("active", b.dataset.v === unpaidKind));
     $("#unpaidTitle").textContent = `Unpaid — ${fmtBillLabel(selectedMonth)}`;
     $("#unpaidCount").textContent = rows.length ? `${rows.length} subject${rows.length===1?"":"s"} · ${nO} overdue · ${nA} absent` : "";
     const body = $("#unpaidBody");
     if(!rows.length){
-      body.innerHTML = `<tr><td colspan="7"><div class="empty">Every subject has paid this month's tuition, and nobody was marked absent for this month.</div></td></tr>`;
+      body.innerHTML = `<tr><td colspan="7"><div class="empty">${unpaidKind === "overdue" ? "No overdue subjects this month." : unpaidKind === "absent" ? "No subjects marked absent for this month." : "Every subject has paid this month's tuition, and nobody was marked absent for this month."}</div></td></tr>`;
       return;
     }
     body.innerHTML = rows.map(x => {
@@ -3421,7 +3433,17 @@ window.kumonPtcNav = function(client, role){
     else if(action === "month-prev"){ selectedMonth = shiftMonth(selectedMonth, -1); render(); }
     else if(action === "month-next"){ selectedMonth = shiftMonth(selectedMonth, 1); render(); }
     else if(action === "month-today"){ selectedMonth = monthDefault(); render(); }
-    else if(action === "payments-view"){ pageView = btn.dataset.view; render(); }
+    else if(action === "payments-view"){ pageView = btn.dataset.view; if(pageView === "unpaid") unpaidKind = "all"; render(); }
+    else if(action === "unpaid-kind"){ unpaidKind = btn.dataset.v; render(); }
+    else if(action === "stat-open"){
+      // Dec 14: a card opens the students it counts.
+      const card = btn.dataset.card;
+      const gt = $("#groupViewToggle");
+      const setGroup = on => { groupView = on; if(gt){ gt.classList.toggle("on", on); gt.textContent = on ? "View by student" : "View by billing group"; } };
+      if(card === "all" || card === "overdue" || card === "absent"){ pageView = "unpaid"; unpaidKind = card; render(); }
+      else if(card === "review"){ pageView = "month"; render(); const rc = $("#reviewCard"); if(rc) rc.scrollIntoView({ behavior:"smooth", block:"start" }); }
+      else if(card === "groups"){ pageView = "month"; setGroup(true); render(); }
+    }
     else if(action === "toggle-group-view"){
       groupView = !groupView;
       btn.classList.toggle("on", groupView);
