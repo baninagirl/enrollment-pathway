@@ -1998,8 +1998,10 @@ window.kumonPtcNav = function(client, role){
       tdLoad("PTC done", async () => { D.ms = await selectAll("ptc_milestones", "student_id,month_no,due_date,status,done_on", q => q.gte("done_on", monthKey() + "-01").order("student_id")); }),
       tdLoad("payments", async () => { D.rec = await selectAll("payment_receipts", "student_id,covers_month,status,created_at", q => q.gte("covers_month", payYm() + "-01").lte("covers_month", monthEndOf(payYm())).order("student_id").order("id")); }),
       tdLoad("absences", async () => { D.abs = await selectAll("absence_records", "student_id,subject_enrollment_ids,last_paid_month,marked_absent_at,resumed_at", q => q.order("marked_absent_at").order("id")); }),
-      loadToday()
+      loadToday(),
+      loadVisitHistory()
     ]);
+    patchHistory();
     // moves and arrivals are optional extras: a failed load just means none show
     studentById = new Map(D.students.map(s => [s.id, s]));
     enrById = new Map(D.enr.map(e => [e.id, e]));
@@ -2009,11 +2011,43 @@ window.kumonPtcNav = function(client, role){
     void legacy;
   }
   // the parts that change during the day: this week's moves and arrived ticks
+  // Data use (Dec 14): the 8 weeks of visit and reschedule history (about 2 MB) used to be re-read every 2 minutes.
+  // Now it's read when the page opens and then at most every 30 minutes (or when the week changes); in between,
+  // this week's ticks and moves (a few KB, read every 2 minutes and live) are copied into it, so it stays current.
+  let histAt = 0, histWk = null;
+  async function loadVisitHistory(){
+    const wk = weekStart();
+    const from = addDays(wk, -HIST_WEEKS * 7 - 1);
+    await Promise.all([
+      tdLoad("visit history", async () => { D.attHist = await selectAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", from).order("week_start").order("schedule_id").order("day")); }),
+      tdLoad("reschedule history", async () => {
+        try{ D.movesHist = await selectAll("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week", q => q.gte("week_start", from).order("week_start").order("schedule_id")); }
+        catch(e){
+          if(/to_week/i.test(String(e.message || ""))){ D.movesHist = await selectAll("schedule_moves", "schedule_id,week_start,from_day,to_day", q => q.gte("week_start", from).order("week_start").order("schedule_id")); return; }
+          if(/does not exist|schema cache/i.test(String(e.message || ""))){ D.movesHist = []; return; } throw e; }
+      })
+    ]);
+    histAt = Date.now(); histWk = wk;
+    wsHomeCache = null;
+  }
+  // Copy this week's latest ticks and moves into the history (same rows, so "without worksheets" stays up to date).
+  function patchHistory(){
+    const wk = weekStart(), mw = moveWeek(), attWeeks = new Set([wk, addDays(wk, -1)]);
+    if(Array.isArray(D.attRaw)){
+      D.attHist = (D.attHist || []).filter(r => !attWeeks.has(r.week_start))
+        .concat(D.attRaw.map(r => ({ schedule_id: r.schedule_id, day: r.day, week_start: r.week_start, arrived: r.arrived, picked_up: r.picked_up })));
+    }
+    if(Array.isArray(D.moves)) D.movesHist = (D.movesHist || []).filter(m => m.week_start !== mw).concat(D.moves);
+    wsHomeCache = null;
+  }
+  async function refreshToday(){
+    if(Date.now() - histAt > 30 * 60 * 1000 || histWk !== weekStart()) await Promise.all([loadToday(), loadVisitHistory()]);
+    else await loadToday();
+    patchHistory();
+  }
   async function loadToday(){
     const wk = weekStart();
-    // the last 8 weeks of visits (came / picked up) and reschedules, for "no worksheets at home"
-    const from = addDays(wk, -HIST_WEEKS * 7 - 1);
-    // all four at once (they don't depend on each other)
+    // all at once (they don't depend on each other)
     await Promise.all([
       // Today's student trainings and DTs (Nov 17) — who's booked and who's assigned.
       (async () => {
@@ -2023,6 +2057,7 @@ window.kumonPtcNav = function(client, role){
       })(),
       tdLoad("arrivals", async () => {
         const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id"));
+        D.attRaw = rows.slice();
         const byKey = new Map(); rows.sort((a, b) => (a.week_start === wk) - (b.week_start === wk)).forEach(r => byKey.set(r.schedule_id + "|" + r.day, r)); D.att = [...byKey.values()];
       }),
       tdLoad("moves", async () => {
@@ -2039,11 +2074,6 @@ window.kumonPtcNav = function(client, role){
           D.movesIn = D.movesIn || []; D.attMk = D.attMk || [];
           throw e;
         }
-      }),
-      tdLoad("visit history", async () => { D.attHist = await selectAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", from).order("week_start").order("schedule_id").order("day")); }),
-      tdLoad("reschedule history", async () => {
-        try{ D.movesHist = await selectAll("schedule_moves", "*", q => q.gte("week_start", from).order("week_start").order("schedule_id")); }
-        catch(e){ if(/does not exist|schema cache/i.test(String(e.message || ""))){ D.movesHist = []; return; } throw e; }
       })
     ]);
     wsHomeCache = null;
@@ -2137,7 +2167,12 @@ window.kumonPtcNav = function(client, role){
     }
     logHistory(kind === "picked" ? "worksheets_picked_up" : "toggle_arrived", kind === "picked" ? `Marked ${name}'s worksheets picked up for ${when} (from Today)` : `Marked ${name} arrived for ${when} (from Today)`, o.lastRows[0].schedule_id);
     toast(kind === "picked" ? `${name}: worksheets picked up (${when}).` : `${name}: marked as came on ${when}.`);
-    await loadToday(); render();
+    for(const r of payload){
+      const cur = (D.attHist || []).find(a => a.schedule_id === r.schedule_id && a.day === r.day && a.week_start === r.week_start);
+      if(cur){ if("arrived" in r) cur.arrived = r.arrived; if("picked_up" in r) cur.picked_up = r.picked_up; }
+      else (D.attHist = D.attHist || []).push({ schedule_id: r.schedule_id, day: r.day, week_start: r.week_start, arrived: !!r.arrived, picked_up: !!r.picked_up });
+    }
+    await loadToday(); patchHistory(); render();
   }
 
   /* ---------- arrived ticks (Nov 16): the same rows the Calendar ticks, so each shows on the other ---------- */
@@ -2218,7 +2253,9 @@ window.kumonPtcNav = function(client, role){
   async function reloadArrivals(){
     const wk = weekStart();
     const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id"));
+    D.attRaw = rows.slice();
     const byKey = new Map(); rows.sort((a, b) => (a.week_start === wk) - (b.week_start === wk)).forEach(r => byKey.set(r.schedule_id + "|" + r.day, r)); D.att = [...byKey.values()];
+    patchHistory();
   }
 
   /* ---------- to-do list (Nov 16, phase144) ---------- */
@@ -2593,7 +2630,7 @@ window.kumonPtcNav = function(client, role){
     render();
     watchAttendance();
     // classes, arrivals and moves change during the day: refresh them every 2 minutes and when the tab comes back
-    const tick = async () => { if(document.hidden || drawerStack.length) return; await loadToday(); render(); };
+    const tick = async () => { if(document.hidden || drawerStack.length) return; await refreshToday(); render(); };
     refreshTimer = setInterval(tick, 2 * 60 * 1000);
     document.addEventListener("visibilitychange", () => { if(!document.hidden) tick(); });
   }
