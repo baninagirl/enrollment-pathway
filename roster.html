@@ -1538,6 +1538,7 @@ window.kumonPtcNav = function(client, role){
     viewMonth = monthFromKey(openKey());   // a placeholder until the open month has loaded (some lists render early)
     await Promise.all([loadStudents(), loadSettings(), loadEnrollments(), loadSchedules(), loadHistory(), loadBillingGroups(), loadReceipts()]);
     viewMonth = monthFromKey(openKey());
+    await ensureHistory();   // the open month is known now (it may differ from the guess made before it loaded)
     populateTeacherFilter();
     populateReportTeacherFilter();
     populateGradeFilter();
@@ -2225,12 +2226,35 @@ window.kumonPtcNav = function(client, role){
     return `${start.toLocaleDateString(undefined,{month:"short",day:"numeric"})} – ${end.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})}`;
   }
 
+  // Data use (Dec 14): every month's archived report (1.9 MB and growing) used to load each time Roster opened.
+  // The page only ever looks at the month on screen, the open month, and the month before each of those, so only
+  // those months load; going to an older month loads it then (a moment's wait the first time).
+  let histKeys = new Set();
+  function wantedHistKeys(){
+    const o = openKey(), v = viewMonth ? monthKeyOf(viewMonth) : o;
+    return [...new Set([o, shiftMonth(o, -1), v, shiftMonth(v, -1)])];
+  }
   async function loadHistory(){
     const mine = nextLoad("history");
-    const { data, error } = await fetchAll("enrollment_monthly_history", "*", q => q.order("cycle_key", { ascending:false }).order("id"));
+    const keys = [...new Set([...histKeys, ...wantedHistKeys()])];
+    const { data, error } = await fetchAll("enrollment_monthly_history", "*", q => q.in("cycle_key", keys).order("cycle_key", { ascending:false }).order("id"));
     if(!isLatestLoad("history", mine)) return;
     if(error){ console.warn(error); return; }   // keep what's on screen
     history = data || [];
+    histKeys = new Set(keys);
+  }
+  // Loads any month the page now needs that isn't loaded yet. Returns true if something new loaded.
+  async function ensureHistory(){
+    const missing = wantedHistKeys().filter(k => !histKeys.has(k));
+    if(!missing.length) return false;
+    const mine = nextLoad("history");
+    const { data, error } = await fetchAll("enrollment_monthly_history", "*", q => q.in("cycle_key", missing).order("cycle_key", { ascending:false }).order("id"));
+    if(!isLatestLoad("history", mine)) return false;
+    if(error){ console.warn(error); return false; }
+    history = history.filter(h => !missing.includes(h.cycle_key)).concat(data || [])
+      .sort((a, b) => String(b.cycle_key || "").localeCompare(String(a.cycle_key || "")) || String(a.id).localeCompare(String(b.id)));
+    missing.forEach(k => histKeys.add(k));
+    return true;
   }
 
   function populateReportTeacherFilter(){
@@ -2374,7 +2398,7 @@ window.kumonPtcNav = function(client, role){
     if(!fresh.key){ alert("No open month is saved yet, so the Hub can't tell which month to close out.\n\nNothing was changed — ask Claude to set the open month first."); return; }
     if(!openMonthLoaded || fresh.key !== openMonthKey){
       openMonthKey = fresh.key; openMonthLoaded = true;
-      viewMonth = monthFromKey(openKey()); renderBoth();
+      viewMonth = monthFromKey(openKey()); await ensureHistory(); renderBoth();
       alert(`The open month is ${monthLabel(monthFromKey(fresh.key))} — the page has been updated to show it.\n\nCheck the report, then click Close out again.`);
       return;
     }
@@ -3650,8 +3674,8 @@ window.kumonPtcNav = function(client, role){
     // Roster and Report now browse the very same cycle timeline — one shared viewMonth — so
     // stepping the nav from either view's toolbar moves both, and renderBoth() keeps whichever
     // one isn't on screen right now caught up too, ready the instant you switch to it.
-    else if(action === "rep-prev"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()-1, 1); renderBoth(); }
-    else if(action === "rep-next"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()+1, 1); renderBoth(); }
+    else if(action === "rep-prev"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()-1, 1); renderBoth(); ensureHistory().then(n => { if(n) renderBoth(); }); }
+    else if(action === "rep-next"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()+1, 1); renderBoth(); ensureHistory().then(n => { if(n) renderBoth(); }); }
     else if(action === "open-duplicates"){ openDuplicatesModal(); }
     else if(action === "merge-pair"){
       const picked = document.querySelector(`input[name="keep_${btn.dataset.idx}"]:checked`);
@@ -3671,7 +3695,7 @@ window.kumonPtcNav = function(client, role){
         const box = document.querySelector("#enrollForm .dup-warning"); if(box) box.remove();
       }
     }
-    else if(action === "rep-today"){ viewMonth = monthFromKey(openKey()); renderBoth(); }
+    else if(action === "rep-today"){ viewMonth = monthFromKey(openKey()); renderBoth(); ensureHistory().then(n => { if(n) renderBoth(); }); }
     else if(action === "close-out-month"){ await closeOutMonth(); }
     else if(action === "rep-toggle"){ REP.on = !REP.on; try{ localStorage.setItem("kumonReportingTime", REP.on ? "1" : "0"); }catch(_){ } renderReport(); }
     else if(action === "rep-retry"){ REP.month = null; REP.failed = false; renderReport(); }

@@ -1999,8 +1999,9 @@ window.kumonPtcNav = function(client, role){
       tdLoad("payments", async () => { D.rec = await selectAll("payment_receipts", "student_id,covers_month,status,created_at", q => q.gte("covers_month", payYm() + "-01").lte("covers_month", monthEndOf(payYm())).order("student_id").order("id")); }),
       tdLoad("absences", async () => { D.abs = await selectAll("absence_records", "student_id,subject_enrollment_ids,last_paid_month,marked_absent_at,resumed_at", q => q.order("marked_absent_at").order("id")); }),
       loadToday(),
-      loadVisitHistory()
+      isAdmin() ? loadVisitHistory() : null
     ]);
+    if(!isAdmin()) await loadVisitHistory();   // a teacher's history is read for their own classes only, so it needs the schedules first
     patchHistory();
     // moves and arrivals are optional extras: a failed load just means none show
     studentById = new Map(D.students.map(s => [s.id, s]));
@@ -2015,15 +2016,32 @@ window.kumonPtcNav = function(client, role){
   // Now it's read when the page opens and then at most every 30 minutes (or when the week changes); in between,
   // this week's ticks and moves (a few KB, read every 2 minutes and live) are copied into it, so it stays current.
   let histAt = 0, histWk = null;
+  // A teacher's Today only lists their own children (Dec 14), so for teachers the history is read for their own
+  // classes' schedules only (about 1/15th of the data). Admins see the whole center, so they read all of it.
+  function historyScheduleIds(){
+    if(isAdmin()) return null;
+    const enrs = scopeEnrollments(), ids = new Set(enrs.map(e => e.id)), kids = new Set(enrs.map(e => e.student_id));
+    return [...new Set(D.sched.filter(sc => ids.has(sc.subject_enrollment_id) || (!sc.subject_enrollment_id && kids.has(sc.student_id))).map(sc => sc.id))];
+  }
+  async function readHistory(table, cols, from, ids){
+    if(!ids) return await selectAll(table, cols, q => q.gte("week_start", from).order("week_start").order("schedule_id"));
+    const out = [];
+    for(let i = 0; i < ids.length; i += 150){
+      const part = ids.slice(i, i + 150);
+      out.push(...await selectAll(table, cols, q => q.gte("week_start", from).in("schedule_id", part).order("week_start").order("schedule_id")));
+    }
+    return out;
+  }
   async function loadVisitHistory(){
     const wk = weekStart();
     const from = addDays(wk, -HIST_WEEKS * 7 - 1);
+    const ids = historyScheduleIds();
     await Promise.all([
-      tdLoad("visit history", async () => { D.attHist = await selectAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", from).order("week_start").order("schedule_id").order("day")); }),
+      tdLoad("visit history", async () => { D.attHist = await readHistory("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", from, ids); }),
       tdLoad("reschedule history", async () => {
-        try{ D.movesHist = await selectAll("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week", q => q.gte("week_start", from).order("week_start").order("schedule_id")); }
+        try{ D.movesHist = await readHistory("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week", from, ids); }
         catch(e){
-          if(/to_week/i.test(String(e.message || ""))){ D.movesHist = await selectAll("schedule_moves", "schedule_id,week_start,from_day,to_day", q => q.gte("week_start", from).order("week_start").order("schedule_id")); return; }
+          if(/to_week/i.test(String(e.message || ""))){ D.movesHist = await readHistory("schedule_moves", "schedule_id,week_start,from_day,to_day", from, ids); return; }
           if(/does not exist|schema cache/i.test(String(e.message || ""))){ D.movesHist = []; return; } throw e; }
       })
     ]);
