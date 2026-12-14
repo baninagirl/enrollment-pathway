@@ -363,6 +363,7 @@
   .pill.partial{ background:var(--warn-soft); color:var(--warn); }
   .pill.unpaid{ background:var(--bad-soft); color:var(--bad); }
   .pill.overdue{ background:var(--bad); color:#fff; }
+  .pill.absent-pill{ background:var(--warn, #b7791f); color:#fff; }
   .pill.pending{ background:var(--accent-soft); color:var(--accent-soft-ink); }
   .pill.flagged{ background:var(--warn-soft); color:var(--warn); }
   .pill.verified{ background:var(--good-soft); color:var(--good); }
@@ -806,11 +807,11 @@ window.kumonPtcNav = function(client, role){
           <h3 id="unpaidTitle">Unpaid</h3>
           <span class="muted" id="unpaidCount" style="font-size:12.5px;"></span>
         </div>
-        <p class="hint" style="padding:10px 16px 0;">Was fully paid last cycle, hasn't logged any payment yet for the month you're viewing above, and is still marked active on the roster. Tuition's due the 25th of the month before — some families just pay late and that's fine, wait for them. Only use "Mark absent" once you actually know they're not continuing (they told the teacher, or it's been long enough that you're confident) — nothing here gets marked absent on its own.</p>
+        <p class="hint" style="padding:10px 16px 0;">One row per subject. <b>Overdue</b> = an active subject whose tuition for this month isn't fully paid yet (part paid shows as "Overdue · part paid"). <b>Absent</b> = a subject a teacher marked absent from this month — it stays on this month's list so the report is complete. Some families just pay late, so only use "Mark absent" once you know they're not continuing.</p>
         <div class="table-scroll">
           <table class="stable">
             <thead><tr>
-              <th>Student</th><th>Grade</th><th>Group</th><th>Due since</th><th>Last paid</th><th>Tuition due</th><th></th>
+              <th>Student · subject</th><th>Teacher</th><th>Group</th><th>Due since</th><th>Last paid</th><th>Tuition (per subject)</th><th></th>
             </tr></thead>
             <tbody id="unpaidBody"></tbody>
           </table>
@@ -1915,6 +1916,36 @@ window.kumonPtcNav = function(client, role){
   // flips anyone to "absent" on its own, however long it's been. Some families pay very
   // late and are still continuing; only a person who actually knows the family isn't
   // coming back should use "Mark absent" (see markAbsent() below).
+  // Dec 14: the month's unpaid list, one row per subject.
+  //   Overdue = an active subject whose child hasn't fully paid this month's tuition.
+  //   Absent  = a subject a teacher marked absent from this month (its absence record says so).
+  //   Unpaid  = Overdue + Absent.
+  // With a teacher filter on, only that teacher's subjects count.
+  function overdueSubjects(ym){
+    const rowsBy = new Map(billableStudents().map(s => [s.id, rowFor(s, ym)]));
+    const out = [];
+    for(const e of enrollments){
+      if(e.status !== "active" || !teacherShown(e.teacher)) continue;
+      const r = rowsBy.get(e.student_id); if(!r || r.status === "paid") continue;
+      const s = students.find(x => x.id === e.student_id); if(!s) continue;
+      out.push({ kind:"overdue", student:s, e, status:r.status, due: tuitionRateFor(s), dueSince: dueDateLabel(ym) });
+    }
+    return out;
+  }
+  function absentSubjects(ym){
+    const out = [];
+    for(const a of absences){
+      if(a.resumed_at || !a.last_paid_month || shiftMonth(a.last_paid_month, 1) !== ym) continue;
+      const s = students.find(x => x.id === a.student_id); if(!s) continue;
+      for(const id of (a.subject_enrollment_ids || [])){
+        const e = enrollments.find(x => x.id === id); if(!e || !teacherShown(e.teacher)) continue;
+        out.push({ kind:"absent", student:s, e, absence:a, due: tuitionRateFor(s), dueSince: dueDateLabel(ym) });
+      }
+    }
+    return out;
+  }
+  function unpaidSubjects(ym){ return [...overdueSubjects(ym), ...absentSubjects(ym)]; }
+
   function unpaidCandidates(ym){
     const prevYm = shiftMonth(ym, -1);
     return billableStudents()
@@ -2387,16 +2418,9 @@ window.kumonPtcNav = function(client, role){
     // subjects. (Payment itself is still one tuition per student, so both subjects are unpaid together.)
     // With a teacher filter on, only that teacher's subjects count, so Miss Queenie's number is
     // her own Math/Reading enrollments and not her students' subjects with someone else.
-    const unpaidIds = new Set(rows.filter(r => r.status === "unpaid").map(r => r.student.id));
-    const unpaidThisMonth = enrollments.filter(e =>
-      e.status === "active" && unpaidIds.has(e.student_id) &&
-      teacherShown(e.teacher)
-    ).length;
     const pendingReview = receipts.filter(r => (r.status === "pending" || r.status === "flagged") && isMyStudent(r.student_id)).length;
-    // Narrower than "Unpaid this month" above — that's everyone with a zero balance so far
-    // this month, brand-new students included. This is just the ones worth following up
-    // on: people who WERE paying regularly and have gone quiet.
-    const unpaidFollowUp = unpaidCandidates(ym).length;
+    // Per subject: Unpaid = Overdue (not fully paid yet) + Absent (marked absent from this month).
+    const overdueN = overdueSubjects(ym).length, absentN = absentSubjects(ym).length;
     // Once we're past the 10th of the coverage month, "needs follow-up" becomes "needs a
     // decision" — still just a flag for a person to act on, never automatic (see markAbsent()).
     const pastTenth = isPastTenthOf(ym);
@@ -2405,9 +2429,10 @@ window.kumonPtcNav = function(client, role){
     // which only Nina's and Grace's accounts get (see OUTSTANDING_EMAILS; even other admins/superadmins don't).
     $("#statsRow").innerHTML = `
       ${canViewOutstanding ? `<div class="stat"><div class="n out-n">${showOutstanding ? peso(outstanding) : "₱ ••••••"}</div><div class="l" style="display:flex; align-items:center; gap:8px;">Outstanding this month <button type="button" class="btn sm ghost" data-action="toggle-outstanding" style="padding:2px 10px;">${showOutstanding ? "Hide" : "Show"}</button></div></div>` : ""}
-      <div class="stat ${unpaidThisMonth ? "bad" : ""}"><div class="n">${unpaidThisMonth}</div><div class="l">Unpaid this month (by subject)</div></div>
+      <div class="stat ${overdueN + absentN ? "bad" : ""}"><div class="n">${overdueN + absentN}</div><div class="l">Unpaid (by subject) · overdue + absent</div></div>
+      <div class="stat ${overdueN ? (pastTenth ? "bad" : "warn") : ""}"><div class="n">${overdueN}</div><div class="l">Overdue (by subject) · not paid yet</div></div>
+      <div class="stat ${absentN ? "warn" : ""}"><div class="n">${absentN}</div><div class="l">Absent (by subject) · marked absent this month</div></div>
       <div class="stat ${pendingReview ? "warn" : ""}"><div class="n">${pendingReview}</div><div class="l">Receipts to review</div></div>
-      <div class="stat ${unpaidFollowUp ? (pastTenth ? "bad" : "warn") : ""}"><div class="n">${unpaidFollowUp}</div><div class="l">${unpaidFollowUp && pastTenth ? "Overdue — needs a decision" : "Unpaid — needs follow-up"}</div></div>
       <div class="stat"><div class="n">${billingGroups.length}</div><div class="l">Billing groups</div></div>
     `;
   }
@@ -2551,12 +2576,12 @@ window.kumonPtcNav = function(client, role){
   }
 
   function filteredUnpaidRows(){
-    let rows = unpaidCandidates(selectedMonth);
+    let rows = unpaidSubjects(selectedMonth);
     if(filters.search.trim()){
       const q = filters.search.trim().toLowerCase();
       rows = rows.filter(x => displayName(x.student).toLowerCase().includes(q));
     }
-    return rows;
+    return rows.sort((a, b) => displayName(a.student).localeCompare(displayName(b.student)) || String(a.e.subject).localeCompare(String(b.e.subject)));
   }
 
   function renderOwingTable(){
@@ -2581,26 +2606,27 @@ window.kumonPtcNav = function(client, role){
     if(pageView !== "unpaid") return;
     renderOwingTable();
     const rows = filteredUnpaidRows();
-    const overdue = isPastTenthOf(selectedMonth);
-    $("#unpaidTitle").textContent = `Unpaid — as of ${fmtBillLabel(selectedMonth)}`;
-    $("#unpaidCount").textContent = rows.length ? `${rows.length} student${rows.length===1?"":"s"}` : "";
+    const nO = rows.filter(x => x.kind === "overdue").length, nA = rows.length - nO;
+    $("#unpaidTitle").textContent = `Unpaid — ${fmtBillLabel(selectedMonth)}`;
+    $("#unpaidCount").textContent = rows.length ? `${rows.length} subject${rows.length===1?"":"s"} · ${nO} overdue · ${nA} absent` : "";
     const body = $("#unpaidBody");
     if(!rows.length){
-      body.innerHTML = `<tr><td colspan="7"><div class="empty">Nobody matches — everyone who was paid last cycle has either paid this one too, or isn't showing as active anymore.</div></td></tr>`;
+      body.innerHTML = `<tr><td colspan="7"><div class="empty">Every subject has paid this month's tuition, and nobody was marked absent for this month.</div></td></tr>`;
       return;
     }
     body.innerHTML = rows.map(x => {
-      const s = x.student;
-      // Still just a flag, not a verdict — being overdue never marks anyone absent by itself.
-      // It just tells staff this one's worth a look; Mark absent (below) is still their call.
+      const s = x.student, subj = x.e.subject || "Subject";
+      const pillCls = subj === "Reading" ? "subj-reading" : "subj-math";
+      const kindPill = x.kind === "absent" ? `<span class="pill absent-pill" title="Marked absent for this month">Absent</span>`
+        : `<span class="pill overdue" title="${x.status === "partial" ? "Part paid" : "Not paid yet"}">${x.status === "partial" ? "Overdue · part paid" : "Overdue"}</span>`;
       return `<tr class="clickrow" data-action="open-payment-history" data-student="${esc(s.id)}" title="Click for payment history">
-        <td>${esc(displayName(s))}${subjectBadgesFor(s.id)}${overdue ? ` <span class="pill overdue" title="Still unpaid past ${esc(fmtMonthLabel(selectedMonth).split(' ')[0])} 10 — worth a decision.">Overdue</span>` : ""}</td>
-        <td class="muted">${esc(s.age_grade || "—")}</td>
+        <td>${esc(displayName(s))} <span class="pill ${pillCls} name-subj-pill" title="${esc(subj)}">${subj === "Reading" ? "R" : "M"}</span> ${kindPill}</td>
+        <td class="muted">${esc(x.e.teacher || "—")}</td>
         <td class="muted">${esc(groupNameFor(s.billing_group_id) || "—")}</td>
         <td class="muted">${esc(x.dueSince)}</td>
-        <td class="muted">${esc(fmtBillLabel(x.lastPaidMonth))}</td>
+        <td class="muted">${x.kind === "absent" ? esc(fmtBillLabel(x.absence.last_paid_month)) : "—"}</td>
         <td class="money">${peso(x.due)}</td>
-        <td><div class="row-actions"><button class="btn sm" data-action="open-log-payment" data-student="${esc(s.id)}">Log payment</button>${markPaidLeft(s.id) > 0 ? `<button class="btn sm paid-btn" data-action="mark-paid" data-student="${esc(s.id)}" title="Record this month's remaining tuition as paid, no receipt needed">Mark paid</button>` : waitingChip(s.id)}${canMarkAbsent() ? `<button class="btn sm danger" data-action="mark-absent" data-student="${esc(s.id)}">Mark absent</button>` : ""}</div></td>
+        <td><div class="row-actions">${x.kind === "absent" ? "" : `<button class="btn sm" data-action="open-log-payment" data-student="${esc(s.id)}">Log payment</button>${markPaidLeft(s.id) > 0 ? `<button class="btn sm paid-btn" data-action="mark-paid" data-student="${esc(s.id)}" title="Record this month's remaining tuition as paid, no receipt needed">Mark paid</button>` : waitingChip(s.id)}${canMarkAbsent() ? `<button class="btn sm danger" data-action="mark-absent" data-student="${esc(s.id)}">Mark absent</button>` : ""}`}</div></td>
       </tr>`;
     }).join("");
   }
