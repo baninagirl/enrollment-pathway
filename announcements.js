@@ -70,13 +70,21 @@
         if(s.error) throw s.error;
         S.sent = s.data || [];
         var sids = S.sent.map(function(x){ return x.id; });
-        var sr = sids.length ? await S.client.from("announcement_reads").select("announcement_id,user_id,read_at").in("announcement_id", sids) : { data:[] };
-        if(sr.error) throw sr.error;
-        S.sentReads = sr.data || [];
+        // Read marks come 1,000 at a time (Dec 16), so read them in pages; 60 announcements x 20 people is more than that.
+        var reads = [];
+        for(var from = 0; sids.length; from += 1000){
+          var sr = await S.client.from("announcement_reads").select("announcement_id,user_id,read_at").in("announcement_id", sids)
+            .order("announcement_id").order("user_id").range(from, from + 999);
+          if(sr.error) throw sr.error;
+          reads = reads.concat(sr.data || []);
+          if(!sr.data || sr.data.length < 1000) break;
+        }
+        S.sentReads = reads;
       }
       renderNav();
       queuePopups();
-      if(S.panelOpen) renderPanel();
+      // Dec 16: never redraw while an announcement is being written (that wiped what was typed).
+      if(S.panelOpen && !S.composing) renderPanel();
     }catch(e){ console.warn("announcements", e); }
     finally{ S.busy = false; }
   }
@@ -196,7 +204,7 @@
 
   /* ---------- the Announcements panel ---------- */
   function openPanel(){ addStyles(); S.panelOpen = true; S.composing = false; S.openSent = null; if(!isAdmin()) S.tab = "mine"; renderPanel(); loadAll(); }
-  function closePanel(){ S.panelOpen = false; var host = document.getElementById("haPanel"); if(host) host.innerHTML = ""; queuePopups(); }
+  function closePanel(){ if(S.composing) keepForm(); S.panelOpen = false; var host = document.getElementById("haPanel"); if(host) host.innerHTML = ""; queuePopups(); }
   function recipientsLabel(n){ return n === 1 ? "1 person" : n + " people"; }
   function renderPanel(){
     var host = document.getElementById("haPanel"); if(!host){ host = document.createElement("div"); host.id = "haPanel"; document.body.appendChild(host); }
@@ -307,8 +315,8 @@
     var scrim = host.querySelector(".ha-scrim");
     scrim.onclick = function(e){ if(e.target === scrim) closePanel(); };
     host.querySelectorAll("[data-ha]").forEach(function(b){ b.onclick = function(){ var a = b.getAttribute("data-ha");
-      if(a === "close") closePanel(); else if(a === "new"){ S.composing = true; renderPanel(); var t = document.getElementById("haTitle"); if(t) t.focus(); } else if(a === "cancel"){ S.composing = false; renderPanel(); } }; });
-    host.querySelectorAll("[data-ha-tab]").forEach(function(b){ b.onclick = function(){ S.tab = b.getAttribute("data-ha-tab"); S.composing = false; renderPanel(); }; });
+      if(a === "close") closePanel(); else if(a === "new"){ S.composing = true; renderPanel(); var t = document.getElementById("haTitle"); if(t) t.focus(); } else if(a === "cancel"){ C = { title:"", body:"", to:"all", pick:new Set(), page:"" }; S.composing = false; renderPanel(); } }; });
+    host.querySelectorAll("[data-ha-tab]").forEach(function(b){ b.onclick = function(){ if(S.composing) keepForm(); S.tab = b.getAttribute("data-ha-tab"); S.composing = false; renderPanel(); }; });
     host.querySelectorAll("[data-ha-open]").forEach(function(b){ var go = function(){ var id = b.getAttribute("data-ha-open"); S.openSent = S.openSent === id ? null : id; renderPanel(); };
       b.onclick = function(e){ if(e.target.closest("[data-ha-del]")) return; go(); }; b.onkeydown = function(e){ if(e.key === "Enter" || e.key === " "){ e.preventDefault(); go(); } }; });
     host.querySelectorAll("[data-ha-del]").forEach(function(b){ b.onclick = function(e){ e.stopPropagation(); del(b.getAttribute("data-ha-del")); }; });

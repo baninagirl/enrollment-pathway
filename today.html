@@ -2023,12 +2023,15 @@ window.kumonPtcNav = function(client, role){
     const enrs = scopeEnrollments(), ids = new Set(enrs.map(e => e.id)), kids = new Set(enrs.map(e => e.student_id));
     return [...new Set(D.sched.filter(sc => ids.has(sc.subject_enrollment_id) || (!sc.subject_enrollment_id && kids.has(sc.student_id))).map(sc => sc.id))];
   }
+  // Rows are read 1,000 at a time, so the order must be complete (Dec 16): attendance is one row per schedule, day and
+  // week; a move is ordered by its id last.
   async function readHistory(table, cols, from, ids){
-    if(!ids) return await selectAll(table, cols, q => q.gte("week_start", from).order("week_start").order("schedule_id"));
+    const last = table === "schedule_attendance" ? "day" : "id";
+    if(!ids) return await selectAll(table, cols, q => q.gte("week_start", from).order("week_start").order("schedule_id").order(last));
     const out = [];
     for(let i = 0; i < ids.length; i += 150){
       const part = ids.slice(i, i + 150);
-      out.push(...await selectAll(table, cols, q => q.gte("week_start", from).in("schedule_id", part).order("week_start").order("schedule_id")));
+      out.push(...await selectAll(table, cols, q => q.gte("week_start", from).in("schedule_id", part).order("week_start").order("schedule_id").order(last)));
     }
     return out;
   }
@@ -2074,18 +2077,18 @@ window.kumonPtcNav = function(client, role){
         try{ const r = await sbClient.from("diagnostics").select("id,date,time,examiner,student_id,student_name,status,subject,outcome,age_grade").eq("date", t); if(!r.error) D.dts = (r.data || []).filter(x => x.status !== "cancelled"); }catch(e){}
       })(),
       tdLoad("arrivals", async () => {
-        const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id"));
+        const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id").order("week_start").order("day"));
         D.attRaw = rows.slice();
         const byKey = new Map(); rows.sort((a, b) => (a.week_start === wk) - (b.week_start === wk)).forEach(r => byKey.set(r.schedule_id + "|" + r.day, r)); D.att = [...byKey.values()];
       }),
       tdLoad("moves", async () => {
-        try{ D.moves = await selectAll("schedule_moves", "*", q => q.eq("week_start", moveWeek()).order("schedule_id")); }
+        try{ D.moves = await selectAll("schedule_moves", "*", q => q.eq("week_start", moveWeek()).order("schedule_id").order("id")); }
         catch(e){ if(/does not exist|schema cache/i.test(String(e.message || ""))){ D.moves = []; return; } throw e; }
         // make-ups moved here from an earlier week (phase161), and their ticks
         try{
-          D.movesIn = (await selectAll("schedule_moves", "*", q => q.eq("to_week", moveWeek()).order("schedule_id"))).filter(m => m.week_start !== moveWeek());
+          D.movesIn = (await selectAll("schedule_moves", "*", q => q.eq("to_week", moveWeek()).order("schedule_id").order("id"))).filter(m => m.week_start !== moveWeek());
           const wks = [...new Set(D.movesIn.map(m => m.week_start))];
-          D.attMk = wks.length ? await selectAll("schedule_attendance", "*", q => q.in("week_start", wks).in("schedule_id", [...new Set(D.movesIn.map(m => m.schedule_id))]).order("schedule_id")) : [];
+          D.attMk = wks.length ? await selectAll("schedule_attendance", "*", q => q.in("week_start", wks).in("schedule_id", [...new Set(D.movesIn.map(m => m.schedule_id))]).order("schedule_id").order("week_start").order("day")) : [];
         }catch(e){
           // before phase161 there is no to_week column: no make-ups. Any other failure keeps what's on screen and shows the warning (Dec 1 fix).
           if(/to_week|does not exist|schema cache/i.test(String(e.message || ""))){ D.movesIn = []; D.attMk = []; return; }
@@ -2270,7 +2273,7 @@ window.kumonPtcNav = function(client, role){
   }
   async function reloadArrivals(){
     const wk = weekStart();
-    const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id"));
+    const rows = await selectAll("schedule_attendance", "*", q => q.in("week_start", [wk, addDays(wk, -1)]).order("schedule_id").order("week_start").order("day"));
     D.attRaw = rows.slice();
     const byKey = new Map(); rows.sort((a, b) => (a.week_start === wk) - (b.week_start === wk)).forEach(r => byKey.set(r.schedule_id + "|" + r.day, r)); D.att = [...byKey.values()];
     patchHistory();

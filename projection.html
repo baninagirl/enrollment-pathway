@@ -1621,7 +1621,7 @@ window.kumonPtcNav = function(client, role){
   // projection look missing, and saving a fresh one over it would wipe the real plan.
   let projectionsLoaded = false, loadProblem = false;
   async function loadProjections(){
-    try{ projections = await selectAll("study_projections", "*", q => q.order("id")); projectionsLoaded = true; return true; }
+    try{ projections = rtReplay("projections", await selectAll("study_projections", "*", q => q.order("id"))); projectionsLoaded = true; return true; }
     catch(e){ loadProblem = true; return false; }
   }
 
@@ -1651,6 +1651,16 @@ window.kumonPtcNav = function(client, role){
       return out;
     }catch(e){ console.warn("live update", e); return null; }
   }
+  // Dec 16: a full re-read that was already under way when a live change arrived would finish afterwards and put back
+  // the older copy, hiding that change for up to an hour. So each live change is kept for 2 minutes and applied again
+  // on top of any full re-read (applying the same change twice is harmless).
+  const __rtLog = {};
+  function rtLogPatch(key, p){ const a = __rtLog[key] || (__rtLog[key] = []); a.push({ t: Date.now(), p }); while(a.length && Date.now() - a[0].t > 120000) a.shift(); }
+  function rtReplay(key, list, keepFn){
+    let out = list;
+    for(const x of (__rtLog[key] || [])){ if(Date.now() - x.t > 120000) continue; const n = rtApply(out, x.p, keepFn); if(n) out = n; }
+    return out;
+  }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
@@ -1667,23 +1677,26 @@ window.kumonPtcNav = function(client, role){
   }
 
     const fullProj = __rtLater("study_projections", async () => { await loadProjections(); if(!currentEnrollmentId()) renderList(); });
-    const fullStu = __rtLater("students", async () => { try{ students = await selectAll("students", "id,name,first_name,last_name,age_grade,first_day,status", q => q.order("id")); studentById = new Map(students.map(s => [s.id, s])); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); });
-    const fullEnr = __rtLater("subject_enrollments", async () => { try{ enrollments = await loadEnrollmentRows(); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); });
+    const fullStu = __rtLater("students", async () => { try{ students = rtReplay("students", await selectAll("students", "id,name,first_name,last_name,age_grade,first_day,status", q => q.order("id"))); studentById = new Map(students.map(s => [s.id, s])); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); });
+    const fullEnr = __rtLater("subject_enrollments", async () => { try{ enrollments = rtReplay("enrollments", await loadEnrollmentRows(), r => (r.status || "active") === "active"); }catch(e){ return; } if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); });
     sbClient.channel("realtime:projection-page")
       // Data use (Dec 14): one saved projection, grade or subject used to re-download all of them on every open
       // Projection page. Now the one changed row is applied from the live update (a full reload only if that can't
       // be done), and the page re-reads everything once an hour. (The students listener was also there twice.)
       .on("postgres_changes", { event:"*", schema:"public", table:"study_projections" }, p => {
+        rtLogPatch("projections", p);
         const next = rtApply(projections, p); if(!next) return fullProj();
         projections = next; rtRenderLater("proj", () => { if(!currentEnrollmentId()) renderList(); });
       })
       // A grade changed on Student Roster shows here right away (grade lives on the student record).
       .on("postgres_changes", { event:"*", schema:"public", table:"students" }, p => {
+        rtLogPatch("students", p);
         const next = rtApply(students, p); if(!next) return fullStu();
         students = next; studentById = new Map(students.map(s => [s.id, s]));
         rtRenderLater("stu", () => { if(!currentEnrollmentId()) renderList(); });
       })
       .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => {
+        rtLogPatch("enrollments", p);
         const next = rtApply(enrollments, p, r => (r.status || "active") === "active"); if(!next) return fullEnr();
         enrollments = next; rtRenderLater("enr", () => { if(!currentEnrollmentId()) renderList(); else if(!draftDirty) renderDetail(); });
       })

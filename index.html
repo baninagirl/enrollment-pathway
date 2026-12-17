@@ -5211,11 +5211,21 @@ window.kumonPtcNav = function(client, role){
     await guardWrite(async ()=>{
       await db.collection("diagnostics").doc(id).update(diagPatch);
       // Keep the linked student record's own details in step with what was just corrected here.
-      if(d.studentId && studentById(d.studentId)){
+      let renameFailed = false;
+      const ls = d.studentId ? studentById(d.studentId) : null;
+      if(ls){
+        const prevName = [ls.firstName || "", ls.lastName || "", ls.name || ""].join("|");
         await db.collection("students").doc(d.studentId).update({ name: studentName, firstName, lastName, parentName, parentPhone: contact, ageGrade });
+        // Dec 16: a corrected name also goes onto the child's subjects, schedules, trainings and past months,
+        // the same as Edit details does (phase35), so Calendar and Student Roster show and find the new name.
+        if(prevName !== [firstName, lastName, studentName].join("|") || pendingRenames.has(d.studentId)){
+          const { error: rnErr } = await sbClient.rpc("rename_student", { p_student_id: d.studentId, p_first: firstName, p_last: lastName });
+          if(rnErr){ console.warn("couldn't copy the new name everywhere", rnErr); renameFailed = true; pendingRenames.add(d.studentId); }
+          else pendingRenames.delete(d.studentId);
+        }
       }
       logHistory("edit_diagnostic", `Edited ${studentName}'s diagnostic booking`, "diagnostic", id);
-      toast("Booking updated.");
+      toast(renameFailed ? "Booking updated, but the new name couldn't be copied to their subjects and schedules. Open Edit details and press Save to try again." : "Booking updated.");
     });
   }
 
@@ -5467,7 +5477,19 @@ window.kumonPtcNav = function(client, role){
         res: diagResultFor(d, subj, (d.subject || "") === "Both") });
       return;
     }
-    if(outcome === "enrolled" && !pipelineDataReady()){ notReadyToast(); return; }   // NEW vs EO needs the subject list
+    if(!pipelineDataReady()){ notReadyToast(); return; }   // NEW vs EO, and "still studying" below, need the subject list
+    // Dec 16: "Not enrolled" on a test for another subject must not mark a child who is still studying a subject
+    // as not enrolled (that hid them from PTC week and Today). Only the test's outcome is recorded then.
+    const stillStudying = STATE.enrollments.filter(e => e.studentId === d.studentId && e.status !== "inactive" && !e.archived);
+    if(outcome === "not_enrolled" && stillStudying.length){
+      await guardWrite(async ()=>{
+        await db.collection("diagnostics").doc(id).update({ outcome });
+        reopenedOutcomes.delete(id);
+        logHistory("mark_outcome", `Marked ${d.studentName || "a student"}'s diagnostic outcome: ${outcome}${subject ? " — " + subject : ""}`, "diagnostic", id);
+        toast(`Marked not enrolled for this test. ${d.studentName || "The child"} keeps ${[...new Set(stillStudying.map(e => e.subject).filter(Boolean))].join(" and ") || "their subject"}.`);
+      });
+      return;
+    }
     await guardWrite(async ()=>{
       await db.collection("diagnostics").doc(id).update({ outcome });
       const patch = {

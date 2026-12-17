@@ -1074,17 +1074,30 @@ window.kumonPtcNav = function(client, role){
   const calReloadKinds = new Set(); let calReloadTimer = null;
   // Apply one live change (insert / update / delete) to the list on screen. Returns false if it can't be applied.
   let calPatchTimer = null;
+  // Dec 16: each live change is kept for 2 minutes and applied again on top of any full re-read, so a re-read that
+  // was already under way can't put back an older copy and hide it (applying the same change twice is harmless).
+  const calLog = { schedules: [], enrollments: [] };
+  function calApply(list, p){
+    const ev = p && p.eventType, row = p && p.new, old = p && p.old;
+    const id = (row && row.id) || (old && old.id); if(!ev || !id) return null;
+    if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return null;
+    const out = list.slice(), i = out.findIndex(x => x.id === id);
+    const keep = ev !== "DELETE" && (row.status || "active") === "active";
+    if(keep){ if(i >= 0) out[i] = Object.assign({}, out[i], row); else out.push(row); }
+    else if(i >= 0) out.splice(i, 1);
+    return out;
+  }
+  const bySchedNewest = (a,b) => String(b.created_at || "").localeCompare(String(a.created_at || ""));
+  function calReplay(kind, list){
+    let out = list;
+    for(const x of calLog[kind]){ if(Date.now() - x.t > 120000) continue; const n = calApply(out, x.p); if(n) out = n; }
+    return out;
+  }
   function calPatch(kind, p){
     try{
-      const ev = p && p.eventType, row = p && p.new, old = p && p.old;
-      const id = (row && row.id) || (old && old.id); if(!ev || !id) return false;
-      const list = kind === "schedules" ? schedules : enrollments;
-      const i = list.findIndex(x => x.id === id);
-      const keep = ev !== "DELETE" && row && (row.status || "active") === "active";
-      if(ev !== "DELETE" && (!row || !Object.keys(row).length)) return false;
-      if(keep){ if(i >= 0) list[i] = row; else list.push(row); }
-      else if(i >= 0) list.splice(i, 1);
-      if(kind === "schedules") schedules = list.slice().sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      const a = calLog[kind]; a.push({ t: Date.now(), p }); while(a.length && Date.now() - a[0].t > 120000) a.shift();
+      const next = calApply(kind === "schedules" ? schedules : enrollments, p); if(!next) return false;
+      if(kind === "schedules") schedules = next.sort(bySchedNewest); else enrollments = next;
       clearTimeout(calPatchTimer); calPatchTimer = setTimeout(() => renderCalendar(), 400);
       return true;
     }catch(e){ console.warn("live update", e); return false; }
@@ -1141,12 +1154,12 @@ window.kumonPtcNav = function(client, role){
     const { data, error } = await fetchAll("schedules", "*", q => q.eq("status","active").order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen; a failed reload must not empty the Calendar
     // Newest first, so when a subject's schedule was saved more than once the latest copy is the one shown.
-    schedules = (data || []).slice().sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    schedules = calReplay("schedules", (data || []).slice()).sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
   }
   async function loadEnrollments(){
     const { data, error } = await fetchAll("subject_enrollments", "*", q => q.eq("status","active").order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    enrollments = data || [];
+    enrollments = calReplay("enrollments", data || []);
   }
   // Attendance is a per-week check-off, not a permanent log — only this week's row
   // ever matters on screen, so that's all we load.

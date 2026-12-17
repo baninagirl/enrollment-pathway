@@ -1564,6 +1564,16 @@ window.kumonPtcNav = function(client, role){
       return out;
     }catch(e){ console.warn("live update", e); return null; }
   }
+  // Dec 16: a full re-read that was already under way when a live change arrived would finish afterwards and put back
+  // the older copy, hiding that change for up to an hour. So each live change is kept for 2 minutes and applied again
+  // on top of any full re-read (applying the same change twice is harmless).
+  const __rtLog = {};
+  function rtLogPatch(key, p){ const a = __rtLog[key] || (__rtLog[key] = []); a.push({ t: Date.now(), p }); while(a.length && Date.now() - a[0].t > 120000) a.shift(); }
+  function rtReplay(key, list, keepFn){
+    let out = list;
+    for(const x of (__rtLog[key] || [])){ if(Date.now() - x.t > 120000) continue; const n = rtApply(out, x.p, keepFn); if(n) out = n; }
+    return out;
+  }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   function __rtLater(key, fn){
@@ -1587,6 +1597,7 @@ window.kumonPtcNav = function(client, role){
     const fullRec = __rtLater("payment_receipts", async ()=>{ await loadReceipts(); renderBoth(); });
     sbClient.channel("realtime:subject_enrollments")
       .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => {
+        rtLogPatch("enrollments", p);
         const next = rtApply(enrollments, p, (a, b) => String(a.student_name || "").localeCompare(String(b.student_name || "")) || String(a.id).localeCompare(String(b.id)));
         if(!next) return fullEnr();
         enrollments = next;
@@ -1595,10 +1606,11 @@ window.kumonPtcNav = function(client, role){
       })
       .subscribe();
     sbClient.channel("realtime:roster-schedules")
-      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, p => { const next = rtApply(schedules, p); if(!next) return fullSch(); schedules = next; })
+      .on("postgres_changes", { event:"*", schema:"public", table:"schedules" }, p => { rtLogPatch("schedules", p); const next = rtApply(schedules, p); if(!next) return fullSch(); schedules = next; })
       .subscribe();
     sbClient.channel("realtime:enrollment-history")
       .on("postgres_changes", { event:"*", schema:"public", table:"enrollment_monthly_history" }, p => {
+        rtLogPatch("history", p);
         const next = rtApply(history, p, (a, b) => String(b.cycle_key || "").localeCompare(String(a.cycle_key || "")) || String(a.id).localeCompare(String(b.id)));
         if(!next) return fullHist();
         history = next; rtRenderLater("hist", () => { if(viewMode === "report") renderReport(); });
@@ -1609,7 +1621,7 @@ window.kumonPtcNav = function(client, role){
     // needing to reload Roster — "payment verification automatically renews the tag" only
     // actually feels automatic if it shows up live like this.
     sbClient.channel("realtime:roster-payment-receipts")
-      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", renderBoth); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { rtLogPatch("receipts", p); const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", renderBoth); })
       .subscribe();
   }
 
@@ -1659,7 +1671,7 @@ window.kumonPtcNav = function(client, role){
   async function loadReceipts(){
     const { data, error } = await fetchAll("payment_receipts", "id,student_id,status,covers_month,amount", q => q.order("id"));
     if(error){ console.warn(error); return false; }   // keep what's on screen
-    receipts = data || [];
+    receipts = rtReplay("receipts", data || []);
     return true;
   }
 
@@ -1877,7 +1889,7 @@ window.kumonPtcNav = function(client, role){
     const { data, error } = await fetchAll("subject_enrollments", "*", q => q.order("student_name").order("id"));
     if(!isLatestLoad("enrollments", mine)) return;
     if(error){ console.warn(error); return; }   // keep what's on screen
-    enrollments = data || [];
+    enrollments = rtReplay("enrollments", data || []).sort((a, b) => String(a.student_name || "").localeCompare(String(b.student_name || "")) || String(a.id).localeCompare(String(b.id)));
     // Drop any selection that no longer exists (deleted here or by someone else) so a
     // stale id can never sneak into a bulk action.
     const validIds = new Set(enrollments.map(e => e.id));
@@ -1888,7 +1900,7 @@ window.kumonPtcNav = function(client, role){
     const { data, error } = await fetchAll("schedules", "*", q => q.order("id"));
     if(!isLatestLoad("schedules", mine)) return;
     if(error){ console.warn(error); return; }   // keep what's on screen
-    schedules = data || [];
+    schedules = rtReplay("schedules", data || []);
   }
   // The subject's own schedule: an active one first, the most recently saved if there are copies.
   function scheduleFor(enrollmentId){
@@ -2240,7 +2252,7 @@ window.kumonPtcNav = function(client, role){
     const { data, error } = await fetchAll("enrollment_monthly_history", "*", q => q.in("cycle_key", keys).order("cycle_key", { ascending:false }).order("id"));
     if(!isLatestLoad("history", mine)) return;
     if(error){ console.warn(error); return; }   // keep what's on screen
-    history = data || [];
+    history = rtReplay("history", data || []).filter(h => keys.includes(h.cycle_key));
     histKeys = new Set(keys);
   }
   // Loads any month the page now needs that isn't loaded yet. Returns true if something new loaded.

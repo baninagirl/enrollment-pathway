@@ -1063,6 +1063,16 @@ window.kumonPtcNav = function(client, role){
       return out;
     }catch(e){ console.warn("live update", e); return null; }
   }
+  // Dec 16: a full re-read that was already under way when a live change arrived would finish afterwards and put back
+  // the older copy, hiding that change for up to an hour. So each live change is kept for 2 minutes and applied again
+  // on top of any full re-read (applying the same change twice is harmless).
+  const __rtLog = {};
+  function rtLogPatch(key, p){ const a = __rtLog[key] || (__rtLog[key] = []); a.push({ t: Date.now(), p }); while(a.length && Date.now() - a[0].t > 120000) a.shift(); }
+  function rtReplay(key, list, keepFn){
+    let out = list;
+    for(const x of (__rtLog[key] || [])){ if(Date.now() - x.t > 120000) continue; const n = rtApply(out, x.p, keepFn); if(n) out = n; }
+    return out;
+  }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
@@ -1086,16 +1096,17 @@ window.kumonPtcNav = function(client, role){
     const fullRec = __rtLater("payment_receipts", async ()=>{ await loadReceipts(); render(); });
     sbClient.channel("realtime:absence-records")
       .on("postgres_changes", { event:"*", schema:"public", table:"absence_records" }, p => {
+        rtLogPatch("absences", p);
         const next = rtApply(absences, p); if(!next) return fullAbs();
         absences = next.sort((a, b) => String(b.marked_absent_at || "").localeCompare(String(a.marked_absent_at || "")) || String(a.id).localeCompare(String(b.id)));
         rtRenderLater("abs", render);
       })
       .subscribe();
     sbClient.channel("realtime:absent-enrollments")
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { const next = rtApply(enrollments, p); if(!next) return fullEnr(); enrollments = next; rtRenderLater("enr", render); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { rtLogPatch("enrollments", p); const next = rtApply(enrollments, p); if(!next) return fullEnr(); enrollments = next; rtRenderLater("enr", render); })
       .subscribe();
     sbClient.channel("realtime:absent-receipts")
-      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", render); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => { rtLogPatch("receipts", p); const next = rtApply(receipts, p); if(!next) return fullRec(); receipts = next; rtRenderLater("rec", render); })
       .subscribe();
     setInterval(() => { if(!document.hidden){ fullAbs(); fullEnr(); fullRec(); } }, 60 * 60 * 1000);
   }
@@ -1111,12 +1122,12 @@ window.kumonPtcNav = function(client, role){
   async function loadEnrollments(){
     const { data, error } = await fetchAll("subject_enrollments", "id,student_id,status,subject,teacher,enrollment_type,enrollment_type_set_at", q => q.order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    enrollments = data || [];
+    enrollments = rtReplay("enrollments", data || []);
   }
   async function loadAbsences(){
     const { data, error } = await fetchAll("absence_records", "*", q => q.order("marked_absent_at", { ascending:false }).order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    absences = data || [];
+    absences = rtReplay("absences", data || []).sort((a, b) => String(b.marked_absent_at || "").localeCompare(String(a.marked_absent_at || "")) || String(a.id).localeCompare(String(b.id)));
   }
   // Reads every row, 1,000 at a time (one request stops at the project's row limit). Returns { data, error }.
   async function fetchAll(table, cols, apply){
@@ -1134,7 +1145,7 @@ window.kumonPtcNav = function(client, role){
   async function loadReceipts(){
     const { data, error } = await fetchAll("payment_receipts", "*", q => q.order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    receipts = data || [];
+    receipts = rtReplay("receipts", data || []);
   }
 
   /* ---------- Teacher groups (phase95: settings row "teacher_groups") ----------

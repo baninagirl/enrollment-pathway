@@ -1262,6 +1262,16 @@ window.kumonPtcNav = function(client, role){
       return out;
     }catch(e){ console.warn("live update", e); return null; }
   }
+  // Dec 16: a full re-read that was already under way when a live change arrived would finish afterwards and put back
+  // the older copy, hiding that change for up to an hour. So each live change is kept for 2 minutes and applied again
+  // on top of any full re-read (applying the same change twice is harmless).
+  const __rtLog = {};
+  function rtLogPatch(key, p){ const a = __rtLog[key] || (__rtLog[key] = []); a.push({ t: Date.now(), p }); while(a.length && Date.now() - a[0].t > 120000) a.shift(); }
+  function rtReplay(key, list, keepFn){
+    let out = list;
+    for(const x of (__rtLog[key] || [])){ if(Date.now() - x.t > 120000) continue; const n = rtApply(out, x.p, keepFn); if(n) out = n; }
+    return out;
+  }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
@@ -1287,6 +1297,7 @@ window.kumonPtcNav = function(client, role){
     const byNewest = k => (a, b) => String(b[k] || "").localeCompare(String(a[k] || "")) || String(a.id).localeCompare(String(b.id));
     sbClient.channel("realtime:payment_receipts")
       .on("postgres_changes", { event:"*", schema:"public", table:"payment_receipts" }, p => {
+        rtLogPatch("receipts", p);
         const next = rtApply(receipts, p, byNewest("created_at")); if(!next) return fullRec();
         receipts = next; rtRenderLater("rec", render);
       })
@@ -1296,17 +1307,17 @@ window.kumonPtcNav = function(client, role){
       .on("postgres_changes", { event:"*", schema:"public", table:"billing_groups" }, __rtLater("billing_groups", async ()=>{ await loadBillingGroups(); render(); }))
       .subscribe();
     sbClient.channel("realtime:payments-students")
-      .on("postgres_changes", { event:"*", schema:"public", table:"students" }, p => { const next = rtApply(students, p, byLastName); if(!next) return fullStu(); students = next; rtRenderLater("stu", render); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"students" }, p => { rtLogPatch("students", p); const next = rtApply(students, p, byLastName); if(!next) return fullStu(); students = next; rtRenderLater("stu", render); })
       .subscribe();
     sbClient.channel("realtime:payments-enrollments")
-      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { const next = rtApply(enrollments, p); if(!next) return fullEnr(); enrollments = next; rtRenderLater("enr", render); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"subject_enrollments" }, p => { rtLogPatch("enrollments", p); const next = rtApply(enrollments, p); if(!next) return fullEnr(); enrollments = next; rtRenderLater("enr", render); })
       .subscribe();
     let soaTimer = null;
     sbClient.channel("realtime:payment_soa")
       .on("postgres_changes", { event:"*", schema:"public", table:"payment_soa" }, ()=>{ clearTimeout(soaTimer); soaTimer = setTimeout(async ()=>{ if(soaFlushing) await soaFlushing; await loadSoa(); render(); }, 700); })
       .subscribe();
     sbClient.channel("realtime:payments-absences")
-      .on("postgres_changes", { event:"*", schema:"public", table:"absence_records" }, p => { const next = rtApply(absences, p, byNewest("marked_absent_at")); if(!next) return fullAbs(); absences = next; rtRenderLater("abs", render); })
+      .on("postgres_changes", { event:"*", schema:"public", table:"absence_records" }, p => { rtLogPatch("absences", p); const next = rtApply(absences, p, byNewest("marked_absent_at")); if(!next) return fullAbs(); absences = next; rtRenderLater("abs", render); })
       .subscribe();
   }
 
@@ -1321,13 +1332,13 @@ window.kumonPtcNav = function(client, role){
     let { data, error } = await fetchAll("students", "id,name,first_name,last_name,age_grade,status,monthly_tuition,tuition_custom,billing_group_id,first_day,origin,subject,created_at", q => q.order("id"));
     if(error && /tuition_custom/.test(error.message || "")) ({ data, error } = await fetchAll("students", "id,name,first_name,last_name,age_grade,status,monthly_tuition,billing_group_id,first_day,origin,subject,created_at", q => q.order("id")));   // phase148 not run yet: load without it
     if(error){ console.warn(error); return; }   // keep what's on screen
-    students = (data || []).sort(byLastName);
+    students = rtReplay("students", data || []).sort(byLastName);
   }
   async function loadEnrollments(){
     let { data, error } = await fetchAll("subject_enrollments", "id,student_id,status,subject,teacher,enrolled_on,added_month,resumed_month", q => q.order("id"));
     if(error && /enrolled_on|added_month|resumed_month/.test(error.message || "")) ({ data, error } = await fetchAll("subject_enrollments", "id,student_id,status,subject,teacher", q => q.order("id")));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    enrollments = data || [];
+    enrollments = rtReplay("enrollments", data || []);
   }
   async function loadBillingGroups(){
     const { data, error } = await sbClient.from("billing_groups").select("id,name").order("name");
@@ -1352,7 +1363,7 @@ window.kumonPtcNav = function(client, role){
   async function loadReceipts(){
     const { data, error } = await fetchAll("payment_receipts", "*", q => q.order("created_at", { ascending:false }).order("id"));
     if(error){ console.warn(error); toast("Couldn't refresh payments — showing the last list loaded."); return false; }
-    receipts = data || []; receiptsLoaded = true;
+    receipts = rtReplay("receipts", data || []).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")) || String(a.id).localeCompare(String(b.id))); receiptsLoaded = true;
     return true;
   }
   // Canonical teacher list — same settings row Roster/Report use for their teacher filters,
@@ -1607,7 +1618,7 @@ window.kumonPtcNav = function(client, role){
   async function loadAbsences(){
     const { data, error } = await fetchAll("absence_records", "*", q => q.order("marked_absent_at", { ascending:false }).order("id"));
     if(error){ console.warn(error); return; }   // keep what's on screen
-    absences = data || [];
+    absences = rtReplay("absences", data || []).sort((a, b) => String(b.marked_absent_at || "").localeCompare(String(a.marked_absent_at || "")) || String(a.id).localeCompare(String(b.id)));
   }
 
   // Last name first everywhere ("Aba, Ioseff Zayrie"). Without a saved first/last split, the last word is taken as the last name.
