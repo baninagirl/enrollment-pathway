@@ -1532,24 +1532,6 @@ window.kumonPtcNav = function(client, role){
   }
 
   let started = false;
-  async function startApp(){
-    if(started) return;
-    started = true;
-    viewMonth = monthFromKey(openKey());   // a placeholder until the open month has loaded (some lists render early)
-    await Promise.all([loadStudents(), loadSettings(), loadEnrollments(), loadSchedules(), loadHistory(), loadBillingGroups(), loadReceipts()]);
-    viewMonth = monthFromKey(openKey());
-    await ensureHistory();   // the open month is known now (it may differ from the guess made before it loaded)
-    populateTeacherFilter();
-    populateReportTeacherFilter();
-    populateGradeFilter();
-    populateReportGradeFilter();
-    mountLevelPickers();
-    if(isTeacherScoped() && currentTeacherName){ filters.teacher = currentTeacherName; reportFilters.teacher = currentTeacherName; }
-    renderView();
-
-  // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
-  // and never two of the same reload running together. Stops tabs from flooding the database.
-  const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
   // Apply one live change (insert / update / delete) to a list. Returns the new list, or null if it can't be applied
   // (then the caller does a full reload instead).
   function rtApply(list, p, sortFn){
@@ -1576,6 +1558,24 @@ window.kumonPtcNav = function(client, role){
   }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
+  async function startApp(){
+    if(started) return;
+    started = true;
+    viewMonth = monthFromKey(openKey());   // a placeholder until the open month has loaded (some lists render early)
+    await Promise.all([loadStudents(), loadSettings(), loadEnrollments(), loadSchedules(), loadHistory(), loadBillingGroups(), loadReceipts()]);
+    viewMonth = monthFromKey(openKey());
+    await ensureHistory();   // the open month is known now (it may differ from the guess made before it loaded)
+    populateTeacherFilter();
+    populateReportTeacherFilter();
+    populateGradeFilter();
+    populateReportGradeFilter();
+    mountLevelPickers();
+    if(isTeacherScoped() && currentTeacherName){ filters.teacher = currentTeacherName; reportFilters.teacher = currentTeacherName; }
+    renderView();
+
+  // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
+  // and never two of the same reload running together. Stops tabs from flooding the database.
+  const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
   function __rtLater(key, fn){
     return () => {
       clearTimeout(__rtTimers[key]);

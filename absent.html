@@ -1038,17 +1038,6 @@ window.kumonPtcNav = function(client, role){
   }
 
   let started = false;
-  async function startApp(){
-    if(started) return;
-    started = true;
-    if(!isAuthorized()) return;
-    if(isTeacherScoped()) teacherFilterVal = currentTeacherName || "__none__"; // never "all" for a teacher
-    await Promise.all([loadStudents(), loadEnrollments(), loadAbsences(), loadReceipts(), loadTeacherGroups()]);
-    populateTeacherFilter();
-    render();
-
-  // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
-  // and never two of the same reload running together. Stops tabs from flooding the database.
   // Apply one live change (insert / update / delete) to a list. Returns the new list, or null if it can't be applied
   // (then the caller does a full reload instead).
   function rtApply(list, p, keepFn){
@@ -1075,6 +1064,17 @@ window.kumonPtcNav = function(client, role){
   }
   const __rtRender = {};
   function rtRenderLater(key, fn){ clearTimeout(__rtRender[key]); __rtRender[key] = setTimeout(() => { try{ fn(); }catch(e){ console.warn("render", e); } }, 400); }
+  async function startApp(){
+    if(started) return;
+    started = true;
+    if(!isAuthorized()) return;
+    if(isTeacherScoped()) teacherFilterVal = currentTeacherName || "__none__"; // never "all" for a teacher
+    await Promise.all([loadStudents(), loadEnrollments(), loadAbsences(), loadReceipts(), loadTeacherGroups()]);
+    populateTeacherFilter();
+    render();
+
+  // Realtime: many changes at once (a bulk update) become ONE reload, 1.5s after the last change,
+  // and never two of the same reload running together. Stops tabs from flooding the database.
   const __rtTimers = {}, __rtRunning = {}, __rtAgain = {};
   function __rtLater(key, fn){
     return () => {
