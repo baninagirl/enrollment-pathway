@@ -721,10 +721,13 @@ window.kumonPtcNav = function(client, role){
     });
   }
 
+  // Dec 17: a failed read used to look like "Team accounts 0". Now the last list stays, and the page says it didn't load.
+  let profilesFailed = false;
   async function loadProfiles(){
     const { data, error } = await sbClient.from("profiles").select("*").order("email");
-    if(error){ console.warn(error); return []; }
-    return data;
+    if(error){ console.warn(error); profilesFailed = true; return Array.isArray(profiles) ? profiles : []; }
+    profilesFailed = false;
+    return data || [];
   }
   async function loadTrainers(){
     // Name suggestions for the teacher-name box: the Teachers list (Pipeline → Settings → Staff).
@@ -783,7 +786,11 @@ window.kumonPtcNav = function(client, role){
     [profiles, trainers] = await Promise.all([loadProfiles(), loadTrainers()]);
     const sharedTrainerList = $("#trainerNamesListInline");
     if(sharedTrainerList) sharedTrainerList.innerHTML = trainers.map(t=>`<option value="${esc(t)}">`).join("");
-    body.innerHTML = `
+    if(profilesFailed && !profiles.length){
+      body.innerHTML = `<div class="banner">The team accounts didn't load (connection problem). They're all still there. <button type="button" class="btn sm" onclick="location.reload()">Reload the page</button></div>`;
+      return;
+    }
+    body.innerHTML = `${profilesFailed ? `<div class="banner">The team list couldn't be refreshed (connection problem), so this may be out of date. Reload the page to be sure.</div>` : ""}
       <div class="banner info">"+ New login" creates their account right here — tell them their password yourself (if they get a "confirm your email" message, they click it once first). Everyone can have a name. For a teacher, just type their name — new teacher names are added to Staff (Pipeline → Settings) automatically.</div>
       <div class="card">
         <div class="card-head"><h3>Team accounts</h3><span class="hint">${profiles.length}</span></div>

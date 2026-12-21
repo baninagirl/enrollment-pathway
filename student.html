@@ -1130,7 +1130,11 @@ window.kumonPtcNav = function(client, role){
     const p = prof.projections.find(x => String(x.id) === String(projId)); if(!p) return;
     const fail = error => {
       const msg = error && /month_skills/.test(error.message || "") ? "The Hub needs a quick update first (phase165 SQL) before skills can be saved here." : "Couldn't save the skill for " + fmtMonth(month + "-01") + (error ? ": " + error.message : " — the database didn't allow it.") + " Please type it again.";
-      alert(msg); renderProfile();
+      // Dec 17: don't redraw the profile here — that wiped meeting notes still being typed. The skill box keeps
+      // what was typed (marked red) so it can be saved again.
+      alert(msg);
+      const box = document.querySelector(`[data-ms-proj="${CSS.escape(String(p.id))}"][data-ms-month="${CSS.escape(month)}"]`);
+      if(box){ box.style.borderColor = "var(--bad, #C23B2B)"; box.title = "Not saved yet — change it or click away again to save"; box.dataset.msUnsaved = "1"; }
     };
     const cur = await sbClient.from("study_projections").select("month_skills").eq("id", p.id).maybeSingle();
     if(cur.error || !cur.data){ fail(cur.error); return; }
@@ -1481,7 +1485,8 @@ window.kumonPtcNav = function(client, role){
       absences: ab.data || [], milestones: ms.data || [], payments: pay.data || [], attendance: att.data || [],
       firstTick: firstTick.error ? null : ((firstTick.data || [])[0] || {}).week_start || null, firstDay: ptcFirstDay,
       moves: mv.error ? [] : (mv.data || []), sessions: sesr.error ? [] : (sesr.data || []).filter(x => !x.skip_reason),   // taken out of a PTC week: not a meeting
-      partial: [hi, pr, ab, ms, pay, sc, att, firstTick].some(r => r.error)
+      sessionsFailed: !!sesr.error,
+      partial: [hi, pr, ab, ms, pay, sc, att, firstTick, sesr].some(r => r.error)
     };
   }
   async function openProfile(sid){
@@ -1657,6 +1662,8 @@ window.kumonPtcNav = function(client, role){
   function meetingCard(){
     const id = currentMeetingId(); if(!id) return "";
     const x = (prof.sessions || []).find(y => y.id === id);
+    // Dec 17: a failed load is not the same as a removed meeting.
+    if(!x && prof.sessionsFailed) return `<div class="banner no-print">This child's PTC week meetings didn't load (connection problem). Nothing is lost. <a href="javascript:location.reload()">Reload the page</a> to see the meeting.</div>`;
     if(!x) return `<div class="banner no-print">This PTC week meeting isn't on this child's record any more (it may have been removed). <a href="ptc.html#week">Back to my PTC week</a></div>`;
     const st = String(x.status || "");
     const f = splitMeetNote(x.note);
@@ -1971,7 +1978,12 @@ window.kumonPtcNav = function(client, role){
   });
   document.addEventListener("change", e => {
     if(e.target.id === "fTeacher"){ ui.teacher = e.target.value; renderList(); }
-    else if(e.target.matches && e.target.matches("input[data-ms-proj]")){ const t = e.target; saveMonthSkill(t.dataset.msProj, t.dataset.msMonth, t.value.trim()); }
+    else if(e.target.matches && e.target.matches("input[data-ms-proj]")){ const t = e.target; delete t.dataset.msUnsaved; t.style.borderColor = ""; t.title = ""; saveMonthSkill(t.dataset.msProj, t.dataset.msMonth, t.value.trim()); }
+  });
+  // A skill that didn't save (marked red) is tried again when the box is left, even if nothing was changed.
+  document.addEventListener("focusout", e => {
+    const t = e.target;
+    if(t && t.matches && t.matches("input[data-ms-proj]") && t.dataset.msUnsaved === "1"){ delete t.dataset.msUnsaved; t.style.borderColor = ""; t.title = ""; saveMonthSkill(t.dataset.msProj, t.dataset.msMonth, t.value.trim()); }
   });
   document.addEventListener("click", async (e)=>{
     const row = e.target.closest("tr.clickrow");

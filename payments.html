@@ -757,6 +757,7 @@ window.kumonPtcNav = function(client, role){
       </div>
     </div>
 
+    <div class="banner" id="paymentsLoadBanner" hidden style="margin-bottom:14px;"><b>Payments didn't load</b> (connection problem), so everyone would look unpaid. Nothing can be saved until they load. <button type="button" class="btn sm" onclick="location.reload()">Reload the page</button></div>
     <div class="stats" id="statsRow"></div>
 
     <div class="search-row">
@@ -1268,6 +1269,9 @@ window.kumonPtcNav = function(client, role){
     started = true;
     if(!isAuthorized()) return;
     await Promise.all([loadStudents(), loadSettings(), loadEnrollments(), loadBillingGroups(), loadReceipts(), loadAbsences(), loadSoa()]);
+    // Dec 17: if payments didn't load the first time, everyone would look unpaid (and Log payment would offer the
+    // full tuition again). Try a few more times; if it still fails, the page says so and won't let anyone save.
+    for(let i = 0; i < 3 && !receiptsLoaded; i++){ await new Promise(r => setTimeout(r, 1500 * (i + 1))); await loadReceipts(); }
     populateTeacherFilter();
     if(isTeacherScoped() && currentTeacherName){ filters.teacher = currentTeacherName; }
     render();
@@ -1362,8 +1366,10 @@ window.kumonPtcNav = function(client, role){
   // Keeps the last list on a failed reload (never empties the table). Returns true when this reload worked.
   async function loadReceipts(){
     const { data, error } = await fetchAll("payment_receipts", "*", q => q.order("created_at", { ascending:false }).order("id"));
-    if(error){ console.warn(error); toast("Couldn't refresh payments — showing the last list loaded."); return false; }
+    if(error){ console.warn(error); if(receiptsLoaded) toast("Couldn't refresh payments — showing the last list loaded."); else render(); return false; }
+    const first = !receiptsLoaded;
     receipts = rtReplay("receipts", data || []).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")) || String(a.id).localeCompare(String(b.id))); receiptsLoaded = true;
+    if(first && started) render();
     return true;
   }
   // Canonical teacher list — same settings row Roster/Report use for their teacher filters,
@@ -2261,7 +2267,14 @@ window.kumonPtcNav = function(client, role){
     // phase41: a teacher can only see her own subjects/payments, so the SOA asks the database for
     // the whole family's subjects and verified payments (every sibling in the billing group, every
     // subject, whoever teaches it). Falls back to what this page already has if that call fails.
-    const summary = await fetchBillingSummary(studentIds, ym);
+    let summary = await fetchBillingSummary(studentIds, ym);
+    // Dec 17: a teacher only sees her own subjects and payments, so without the family summary the SOA could
+    // leave out another teacher's subject or a sibling. Try once more, then stop rather than show a wrong total.
+    if(!summary && isTeacherScoped()){
+      await new Promise(r => setTimeout(r, 1200));
+      summary = await fetchBillingSummary(studentIds, ym);
+      if(!summary){ toast("Couldn't make the SOA: the family's full total didn't load (connection problem). Please try again."); return; }
+    }
     const subjectsOf = sid => summary && summary[sid] ? summary[sid].subjects : activeSubjectsFor(sid);
     const paidOf = sid => summary && summary[sid] ? summary[sid].paid : verifiedPaidFor(sid, ym);
     // A sibling with no active subjects (absent) owes nothing this month and isn't listed (unless they paid something).
@@ -2464,6 +2477,8 @@ window.kumonPtcNav = function(client, role){
   function render(){
     if(!isAuthorized()) return;
     if(soaMonth !== selectedMonth && !soaLoading && sbClient){ soaSelected.clear(); loadSoa().then(render); }
+    const lb = $("#paymentsLoadBanner");
+    if(lb){ lb.hidden = receiptsLoaded; }
     renderMonthNav();
     renderStats();
     renderPageView();
@@ -3486,6 +3501,10 @@ window.kumonPtcNav = function(client, role){
     const action = btn.dataset.action;
     // A whole row opens payment history, except taps on its checkbox cells (picking for SOA / ticking SOA sent).
     if(btn.tagName === "TR" && e.target.closest(".sel-col, .soa-col, input, label, select")) return;
+    // Dec 17: nothing that saves a payment, an absence or an SOA runs until payments have loaded.
+    if(!receiptsLoaded && /^(open-log-payment|mark-paid|mark-absent|bulk-mark-paid|bulk-mark-unpaid|soa-toggle|soa-bulk|resume-absence|verify-receipt|verify-selected|download-tuition)$/.test(action)){
+      toast("Payments didn't load yet, so this can't be done safely. Reload the page first."); return;
+    }
     if(action === "logout"){ await sbClient.auth.signOut(); }
     else if(action === "close-modal"){ closeModal(); }
     else if(action === "run-undo"){ runUndo(); }
