@@ -299,6 +299,11 @@
   .btn.good{ color:var(--good); border-color:var(--good-soft); }
   .btn.good:hover{ background:var(--good-soft); }
   .btn.warn{ color:var(--warn); border-color:var(--warn-soft); }
+  .absent-warn{ background:var(--warn-soft); border-radius:12px; padding:12px 14px; font-size:13px; line-height:1.45; display:flex; flex-direction:column; gap:6px; }
+  .absent-warn p{ margin:0; }
+  .absent-warn-t{ font-weight:700; color:var(--warn); }
+  .absent-warn label{ display:flex; align-items:center; gap:8px; font-weight:600; margin-top:2px; cursor:pointer; }
+  .absent-warn input{ width:auto; }
   .btn.warn:hover{ background:var(--warn-soft); }
   .banner.warn-box{ background:var(--warn-soft); color:var(--ink); border:1px solid var(--warn); border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.45; }
   .btn.ghost{ border-color:transparent; background:transparent; }
@@ -2065,6 +2070,7 @@ window.kumonPtcNav = function(client, role){
             </select>
           </label>
           <span class="hint" style="font-size:11.5px; display:block; margin-top:-4px;">Retention counts the months away from here, and coming back means paying for this month first.</span>
+          <div id="absentSkipWarn" class="absent-warn" hidden></div>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn ghost" data-action="close-modal">Cancel</button>
@@ -2073,8 +2079,40 @@ window.kumonPtcNav = function(client, role){
       </form>`;
     $("#modalBackdrop").hidden = false;
   }
+  /* Dec 22: warn when "Absent for the month of" doesn't match what was paid. Picking a later month skips an SOA
+     that was never paid (that's how 11 subjects ended up a month off in December); picking an earlier one counts
+     a month that was paid. The teacher can still go ahead, but only after ticking "Mark absent anyway". */
+  function absentSkipIssues(form){
+    const fd = new FormData(form), chosen = (fd.get("absentFrom") || "").toString();
+    if(!/^\d{4}-\d{2}$/.test(chosen)) return [];
+    const ids = fd.getAll("enrollment");
+    return enrollments.filter(e => ids.includes(e.id)).map(e => {
+      const lp = lastFullyPaidMonthForSubject(form.dataset.student, e.subject, selectedMonth), auto = shiftMonth(lp, 1);
+      if(chosen === auto) return null;
+      const subj = esc(e.subject || "Subject"), paid = esc(fmtBillLabel(lp)), from = esc(fmtBillLabel(auto)), pick = esc(fmtBillLabel(chosen));
+      return chosen > auto
+        ? `<b>${subj}</b> was last paid for the ${paid} SOA, so it's absent from <b>${from}</b>. Picking ${pick} skips ${from}${shiftMonth(auto, 1) < chosen ? " and the months after it" : ""}, which ${shiftMonth(auto, 1) < chosen ? "weren't" : "wasn't"} paid.`
+        : `<b>${subj}</b> was last paid for the ${paid} SOA, so it's absent from <b>${from}</b>. Picking ${pick} counts a month that was paid.`;
+    }).filter(Boolean);
+  }
+  function checkAbsentSkip(form){
+    const box = form.querySelector("#absentSkipWarn"); if(!box) return;
+    const issues = absentSkipIssues(form), was = box.querySelector('input[name="skipOk"]');
+    if(!issues.length){ box.hidden = true; box.innerHTML = ""; return; }
+    const pick = esc(fmtBillLabel(new FormData(form).get("absentFrom")));
+    box.innerHTML = `<div class="absent-warn-t">Check the month</div>${issues.map(t => `<p>${t}</p>`).join("")}
+      <p>Leave it on <b>Automatic</b> unless the parent agreed to pay for those months.</p>
+      <label><input type="checkbox" name="skipOk" ${was && was.checked ? "checked" : ""}> Mark absent from ${pick} anyway</label>`;
+    box.hidden = false;
+  }
   let markAbsentBusy = false;
   async function submitMarkAbsent(form){
+    if(absentSkipIssues(form).length && !form.querySelector('input[name="skipOk"]:checked')){
+      checkAbsentSkip(form);
+      const box = form.querySelector("#absentSkipWarn"); if(box) box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      toast("Check the month first — or tick “Mark absent anyway”.");
+      return;
+    }
     if(markAbsentBusy) return;   // a second click while saving would make a second absence record
     markAbsentBusy = true;
     const btn = form.querySelector('button[type="submit"]'); if(btn){ btn.disabled = true; btn.textContent = "Saving…"; }
@@ -3462,6 +3500,7 @@ window.kumonPtcNav = function(client, role){
   });
 
   document.addEventListener("change", (e)=>{
+    if(e.target.form && e.target.form.id === "markAbsentForm" && e.target.name !== "skipOk"){ checkAbsentSkip(e.target.form); return; }
     if(e.target.id === "bulkPaidMonth"){ bulkPaidMonth = e.target.value; render(); return; }
     if(e.target.id === "markPaidMonth"){
       const f = e.target.form, sid = f && f.dataset.student, ym = e.target.value;
