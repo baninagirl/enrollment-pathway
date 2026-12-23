@@ -745,14 +745,15 @@ window.kumonPtcNav = function(client, role){
   }
 
   /* ---------- loading (read only) ---------- */
+  // Dec 23: the first page asks for the row count, then every other page is fetched at the same time (was one after another).
   async function fetchAll(table, cols, build){
-    const out = [];
-    for(let from = 0; ; from += 1000){
-      let q = sbClient.from(table).select(cols); if(build) q = build(q);
-      const { data, error } = await q.range(from, from + 999);
-      if(error) throw new Error(`${table}: ${error.message}`);
-      out.push(...(data || [])); if(!data || data.length < 1000) break;
-    }
+    const q0 = () => { let q = sbClient.from(table).select(cols, { count: "exact" }); return build ? build(q) : q; };
+    const first = await q0().range(0, 999);
+    if(first.error) throw new Error(`${table}: ${first.error.message}`);
+    const out = (first.data || []).slice(), total = first.count || out.length;
+    const pages = [];
+    for(let from = 1000; from < total; from += 1000){ let q = sbClient.from(table).select(cols); if(build) q = build(q); pages.push(q.range(from, from + 999)); }
+    for(const r of await Promise.all(pages)){ if(r.error) throw new Error(`${table}: ${r.error.message}`); out.push(...(r.data || [])); }
     return out;
   }
   async function startApp(){
@@ -780,20 +781,15 @@ window.kumonPtcNav = function(client, role){
       // PTC: the most recent PTC week that has started
       const firstDay = w => ((w.days || []).map(d => d.date).filter(Boolean).sort()[0]) || "";
       const ptcWeek = weeks.filter(w => firstDay(w) && firstDay(w) <= today).sort((a, b) => firstDay(a) < firstDay(b) ? -1 : 1).pop() || null;
-      const [ptc, sched, edits] = await Promise.all([
+      const soft = (p, what) => p.catch(e => { console.warn(what, e); return []; });
+      const [ptc, sched, edits, att, moves, todos] = await Promise.all([
         ptcWeek ? fetchAll("ptc_sessions", "teacher,status,skip_reason", q => q.eq("week_id", ptcWeek.id).order("id")) : Promise.resolve([]),
         fetchAll("schedules", "id,student_id,subject_enrollment_id,slots,status", q => q.eq("status", "active").order("id")),
-        fetchAll("edit_history", "actor_email,created_at,page,action", q => q.gte("created_at", since14).order("created_at"))
+        fetchAll("edit_history", "actor_email,created_at,page,action", q => q.gte("created_at", since14).order("created_at")),
+        fetchAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", histFrom).order("week_start").order("schedule_id").order("day")),
+        soft(fetchAll("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week,moved_by,created_at", q => q.gte("week_start", histFrom).order("week_start").order("id")), "moves"),
+        soft(fetchAll("teacher_todos", "created_by_email,created_at", q => q.gte("created_at", since7).order("created_at")), "todos")
       ]);
-      const ids = sched.map(s => s.id), att = [], moves = [];
-      for(let i = 0; i < ids.length; i += 150){
-        const part = ids.slice(i, i + 150);
-        att.push(...await fetchAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", histFrom).in("schedule_id", part).order("week_start").order("schedule_id").order("day")));
-      }
-      try{ for(let i = 0; i < ids.length; i += 150) moves.push(...await fetchAll("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week,moved_by,created_at", q => q.gte("week_start", histFrom).in("schedule_id", ids.slice(i, i + 150)).order("week_start").order("id"))); }
-      catch(e){ console.warn("moves", e); }
-      let todos = [];
-      try{ todos = await fetchAll("teacher_todos", "created_by_email,created_at", q => q.gte("created_at", since7).order("created_at")); }catch(e){ console.warn("todos", e); }
       const set = id => ((settings.find(x => x.id === id) || {}).value) || {};
       const groups = Array.isArray(set("teacher_groups").groups) && set("teacher_groups").groups.length ? set("teacher_groups").groups : DEFAULT_TEACHER_GROUPS;
       D = { today, ym, students, enr, receipts, absences, soas, profiles, ptcWeek, ptc, sched, att, moves, edits, todos, history, groups,
@@ -907,8 +903,12 @@ window.kumonPtcNav = function(client, role){
     const onLeave = new Set(D.absences.filter(a => !a.resumed_at).map(a => a.student_id));
     const byKid = new Map();
     for(const e of D.enr){ if(e.status !== "active" || String(e.mode || "").trim().toUpperCase() === "KC") continue; (byKid.get(e.student_id) || byKid.set(e.student_id, []).get(e.student_id)).push(e); }
-    const schedFor = e => D.sched.filter(sc => sc.subject_enrollment_id === e.id || (!sc.subject_enrollment_id && sc.student_id === e.student_id));
+    const schedFor = e => [...(schedByEnr.get(e.id) || []), ...(schedByKid.get(e.student_id) || [])];
     const thisWeek = mondayOf(today), closed = new Set(D.closed);
+    const attIdx = new Map(); for(const r of att){ const k = r.schedule_id + "|" + r.week_start + "|" + r.day; (attIdx.get(k) || attIdx.set(k, []).get(k)).push(r); }
+    const mvIdx = new Map(); for(const m of moves){ const k = m.schedule_id + "|" + m.week_start + "|" + m.from_day; if(!mvIdx.has(k)) mvIdx.set(k, m); }
+    const schedByEnr = new Map(), schedByKid = new Map();
+    for(const sc of D.sched){ if(sc.subject_enrollment_id) (schedByEnr.get(sc.subject_enrollment_id) || schedByEnr.set(sc.subject_enrollment_id, []).get(sc.subject_enrollment_id)).push(sc); else (schedByKid.get(sc.student_id) || schedByKid.set(sc.student_id, []).get(sc.student_id)).push(sc); }
     for(const [sid, enrs] of byKid){
       if(onLeave.has(sid)) continue;
       const s = D.studentById.get(sid), start = [trackFrom, (s && s.first_day) || ""].sort().pop();
@@ -920,10 +920,10 @@ window.kumonPtcNav = function(client, role){
         for(const sc of scheds){
           for(const slot of (sc.slots || [])){
             if(!slot || !slot.day || DAYS.indexOf(slot.day) < 0) continue;
-            const mv = moves.find(m => m.schedule_id === sc.id && m.week_start === wk && m.from_day === slot.day);
+            const mv = mvIdx.get(sc.id + "|" + wk + "|" + slot.day);
             const date = addDays(mv && mv.to_week ? mv.to_week : wk, DAYS.indexOf(mv ? mv.to_day : slot.day));
             if(date < start || date > today || closed.has(date)) continue;
-            const recs = att.filter(r => ids.has(r.schedule_id) && r.day === slot.day && (r.week_start === wk || r.week_start === addDays(wk, -1)));
+            const recs = [...(attIdx.get(sc.id + "|" + wk + "|" + slot.day) || []), ...(attIdx.get(sc.id + "|" + addDays(wk, -1) + "|" + slot.day) || [])];
             const v = visits.get(date) || { came: false, picked: false };
             if(recs.some(r => r.arrived)) v.came = true; if(recs.some(r => r.picked_up)) v.picked = true;
             visits.set(date, v);
