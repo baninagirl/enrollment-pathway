@@ -217,6 +217,7 @@
 </script>
 <!-- /HUB-SAVE-STATUS -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="child-history.js?v=1"></script>   <!-- Dec 23: an absent child's history (progress, ASHR, attendance, PTCs) in the details window -->
 <style>
   :root{
     --bg:#F5F6FA; --surface:#FFFFFF; --surface-2:#FBFBFE; --border:#E1E4EB;
@@ -383,6 +384,51 @@
   .iconbtn:hover{ background:var(--surface-2); color:var(--ink); }
   .iconbtn:active{ transform:scale(.9); }
 
+  /* Dec 23: the details window is wide, with the child's history beside the absence */
+  .modal.wide{ max-width:1060px; }
+  .modal.wide .modal-body{ max-height:80vh; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; align-items:start; }
+  .modal.wide .modal-body > div{ display:flex; flex-direction:column; gap:20px; min-width:0; }
+  .modal.wide .modal-body > div > div{ font-size:13.5px; line-height:1.45; }
+  .ch-head-sub{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:13px; color:var(--ink-muted); margin-top:4px; }
+  .ch-head-sub .pill{ font-weight:600; }
+  .modal.wide section{ display:flex; flex-direction:column; gap:10px; }
+  .modal.wide h4{ margin:0; font-size:15px; }
+  .ch-dek{ margin:0; font-size:12.5px; color:var(--ink-muted); }
+  .ch-muted{ font-size:13px; color:var(--ink-muted); }
+  .ch-list{ display:flex; flex-direction:column; gap:8px; }
+  .ch-sig{ display:flex; gap:12px; align-items:flex-start; background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:10px 12px; }
+  .ch-sig i{ flex:none; width:10px; height:10px; border-radius:99px; margin-top:5px; background:var(--ink-faint); }
+  .ch-sig i.bad{ background:var(--bad); } .ch-sig i.warn{ background:var(--warn); }
+  .ch-sig div, .ch-reason{ display:flex; flex-direction:column; gap:2px; min-width:0; }
+  .ch-sig b, .ch-reason b{ font-size:13.5px; } .ch-sig span, .ch-reason span{ font-size:12.5px; color:var(--ink-muted); line-height:1.4; }
+  .ch-row{ display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .ch-tabs{ display:flex; gap:4px; }
+  .ch-tab{ font:inherit; font-size:12.5px; font-weight:600; border:1px solid var(--border); background:var(--surface); color:var(--ink-muted); border-radius:99px; padding:4px 12px; cursor:pointer; }
+  .ch-tab.on{ background:var(--accent-soft); color:var(--accent-soft-ink); border-color:transparent; }
+  .ch-panel{ display:flex; flex-direction:column; gap:8px; }
+  .ch-card{ background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:12px; }
+  .ch-legend{ display:flex; gap:14px; font-size:11.5px; color:var(--ink-muted); margin-top:4px; }
+  .ch-legend i{ display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
+  .ch-legend i.dash{ background:repeating-linear-gradient(90deg, var(--ink-faint) 0 4px, transparent 4px 7px); }
+  .ch-facts{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .ch-fact{ background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:8px 10px; display:flex; flex-direction:column; gap:1px; }
+  .ch-fact b{ font-size:15px; } .ch-fact b.good{ color:var(--good); } .ch-fact b.bad{ color:var(--bad); }
+  .ch-fact span{ font-size:11.5px; color:var(--ink-muted); }
+  .ch-fact-line{ font-size:12.5px; color:var(--ink-muted); }
+  .ch-weeks{ display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:5px; }
+  .ch-wk{ display:flex; flex-direction:column; align-items:center; gap:3px; }
+  .ch-wk span{ font-size:10px; color:var(--ink-muted); white-space:nowrap; }
+  .ch-wk-n{ width:100%; height:30px; border-radius:7px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; background:var(--surface-2); color:var(--ink-faint); }
+  .ch-wk-n.good{ background:var(--good-soft); color:var(--good); } .ch-wk-n.warn{ background:var(--warn-soft); color:var(--warn); } .ch-wk-n.bad{ background:var(--bad-soft); color:var(--bad); }
+  .ch-reasons{ background:var(--accent-soft); border-radius:14px; padding:14px; }
+  .ch-reasons h4, .ch-reasons .ch-dek{ color:var(--accent-soft-ink); }
+  .ch-reason{ background:var(--surface); border-radius:10px; padding:10px 12px; }
+  .ch-tl{ display:flex; flex-direction:column; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .ch-tl > div{ display:flex; gap:12px; padding:9px 12px; border-bottom:1px solid var(--border); font-size:12.5px; }
+  .ch-tl > div:last-child{ border-bottom:0; }
+  .ch-tl > div > span{ flex:none; width:48px; color:var(--ink-muted); }
+  .ch-tl p{ margin:2px 0 0; color:var(--ink-muted); }
+  @media (max-width: 860px){ .modal.wide .modal-body{ grid-template-columns:minmax(0,1fr); max-height:none; } }
   .note-item{ border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--surface-2); }
   .note-item .note-meta{ font-size:11px; color:var(--ink-muted); margin-bottom:4px; }
   .note-item .note-text{ font-size:13px; white-space:pre-wrap; }
@@ -1386,7 +1432,7 @@ window.kumonPtcNav = function(client, role){
     const s = students.find(x => x.id === a.student_id);
     const monthsGone = monthDiff(a.last_paid_month, monthKeyOfToday());
     const withinPolicy = monthsGone !== null && monthsGone <= 4;
-    $("#modal").innerHTML = `
+    $("#modal").classList.remove("wide"); $("#modal").innerHTML = `
       <div class="modal-head"><h3>Resume — ${esc(displayName(s))}</h3><button class="iconbtn" data-action="close-modal">✕</button></div>
       <form id="resumeForm" data-absence="${esc(a.id)}">
         <div class="modal-body" style="display:grid; gap:12px;">
@@ -1463,14 +1509,67 @@ window.kumonPtcNav = function(client, role){
   // Everything that used to be a separate Notes button, plus payment history and a manual
   // Resume fallback — clicking through from the row is now how you see all of that, since
   // the row itself only has room for the billing columns and Log payment.
+  // Dec 23: the child's history when they stopped (child-history.js) — read only, loaded when the window opens.
+  const historyCache = new Map();   // absence_id -> { ctx, R } or { error }
+  async function loadChildHistory(a){
+    if(!window.ChildHistory) return { error: "The history part of the page didn't load — refresh the page." };
+    const sid = a.student_id, ids = (a.subject_enrollment_ids || []).filter(Boolean);
+    const marked = String(a.marked_absent_at || "").slice(0, 10) || ChildHistory.todayISO();
+    const dayAdd = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+    const q = p => p.then(r => r, e => ({ error: e }));
+    const [en, hi, pj, st, sc, ptc, ms, soa] = await Promise.all([
+      q(ids.length ? sbClient.from("subject_enrollments").select("*").in("id", ids) : sbClient.from("subject_enrollments").select("*").eq("student_id", sid)),
+      q(sbClient.from("enrollment_monthly_history").select("subject_enrollment_id,subject,cycle_key,cycle_label,current_level,current_page,lwc,no_of_months_current_level").eq("student_id", sid)),
+      q(sbClient.from("study_projections").select("*").eq("student_id", sid)),
+      q(sbClient.from("settings").select("id,value").in("id", ["ashr_cycle", "closed_days"])),
+      q(sbClient.from("schedules").select("id,subject_enrollment_id,student_id,slots").eq("student_id", sid)),
+      q(sbClient.from("ptc_sessions").select("date,status,note,teacher").eq("student_id", sid)),
+      q(sbClient.from("ptc_milestones").select("month_no,status,done_on,note,ptc_session_id").eq("student_id", sid)),
+      q(sbClient.from("payment_soa").select("bill_month,soa,done_by,done_at").eq("student_id", sid))
+    ]);
+    const err = [en, hi, pj, sc].find(r => r.error);
+    if(err){ console.warn(err.error); return { error: "Couldn't load their history — check your connection and open it again." }; }
+    const schedules = sc.data || [];
+    let att = [];
+    if(schedules.length){
+      const r = await q(sbClient.from("schedule_attendance").select("schedule_id,day,week_start,arrived,picked_up").in("schedule_id", schedules.map(x => x.id)).gte("week_start", dayAdd(marked, -140)).lte("week_start", marked));
+      if(r.error){ console.warn(r.error); return { error: "Couldn't load their attendance — check your connection and open it again." }; }
+      att = r.data || [];
+    }
+    // "when they stopped" = the last day they came or picked up worksheets (up to the day they were marked absent)
+    const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], mon = w => new Date(Date.parse(w + "T00:00:00Z")).getUTCDay() === 0 ? dayAdd(w, 1) : w;
+    const contact = att.filter(r => (r.arrived || r.picked_up) && DAYS.includes(r.day)).map(r => dayAdd(mon(r.week_start), DAYS.indexOf(r.day))).filter(d => d <= marked).sort();
+    const stopDate = contact.length ? contact[contact.length - 1] : marked;
+    // weeks anyone at the center ticked attendance (a week nobody ticked isn't "missed")
+    const stopMon = (() => { const w = new Date(Date.parse(stopDate + "T00:00:00Z")).getUTCDay(); return dayAdd(stopDate, w === 0 ? -6 : 1 - w); })();
+    const weeks = Array.from({ length: 10 }, (_, i) => dayAdd(stopMon, -7 * i));
+    const counts = await Promise.all(weeks.map(w => q(sbClient.from("schedule_attendance").select("schedule_id", { count: "exact", head: true }).in("week_start", [w, dayAdd(w, -1)]))));
+    const trackedWeeks = weeks.filter((w, i) => !counts[i].error && (counts[i].count || 0) > 0);
+    const set = id => ((st.data || []).find(x => x.id === id) || {}).value || {};
+    const ctx = {
+      student: students.find(x => x.id === sid) || {}, absence: a, enrollments: (en.data || []).filter(e => e.subject === "Math" || e.subject === "Reading" || ids.length),
+      history: hi.data || [], projections: pj.data || [], schedules, attendance: att, trackedWeeks,
+      ashrCycle: /^\d{4}-(02|08)$/.test(set("ashr_cycle").cycle || "") ? set("ashr_cycle").cycle : null,
+      closedDays: Array.isArray(set("closed_days").dates) ? set("closed_days").dates : [],
+      ptc: ptc.error ? [] : (ptc.data || []), milestones: ms.error ? [] : (ms.data || []), soas: soa.error ? [] : (soa.data || []), stopDate
+    };
+    try{ const R = ChildHistory.build(ctx); return { ctx, R, view: ChildHistory.html(ctx, R) }; }
+    catch(e){ console.error(e); return { error: "Couldn't work out their history — tell Nina which child this was." }; }
+  }
   async function openDetailsModal(absenceId){
     openNotesAbsenceId = absenceId;
     renderDetailsModal(true);
     $("#modalBackdrop").hidden = false;
-    const { data, error } = await sbClient.from("absence_notes").select("*").eq("absence_id", absenceId).order("created_at");
+    const a = absences.find(x => x.id === absenceId);
+    const [notesRes, hist] = await Promise.all([
+      sbClient.from("absence_notes").select("*").eq("absence_id", absenceId).order("created_at"),
+      a ? loadChildHistory(a) : Promise.resolve({ error: "This absence couldn't be found." })
+    ]);
+    const { data, error } = notesRes;
     if(error){ console.warn(error); notesCache.set(absenceId, []); }
     else notesCache.set(absenceId, data || []);
-    renderDetailsModal(false);
+    historyCache.set(absenceId, hist);
+    if(openNotesAbsenceId === absenceId) renderDetailsModal(false);
   }
   function paymentHistoryRowsHtml(studentId){
     const mine = receipts.filter(r => r.student_id === studentId).sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
@@ -1491,9 +1590,19 @@ window.kumonPtcNav = function(client, role){
     const paid = verifiedPaidForAbsence(a);
     const balance = Math.max(0, due - paid);
     const resumeBtn = !a.resumed_at ? `<button type="button" class="btn good" data-action="resume-absence" data-absence="${esc(a.id)}">Resume</button>` : "";
+    const hist = historyCache.get(a.id), hv = hist && hist.view;
+    const subjNames = hist && hist.ctx ? hist.ctx.enrollments.map(e => e.subject).join(" + ") : "";
+    const teacherNames = hist && hist.ctx ? [...new Set(hist.ctx.enrollments.map(e => e.teacher).filter(Boolean))].join(", ") : "";
+    $("#modal").classList.add("wide");
     $("#modal").innerHTML = `
-      <div class="modal-head"><h3>${esc(displayName(s))}</h3><button class="iconbtn" data-action="close-modal">✕</button></div>
+      <div class="modal-head"><div><h3>${esc(displayName(s))}</h3>
+        <div class="ch-head-sub">${s && s.age_grade ? `<span>${esc(s.age_grade)}</span>` : ""}${teacherNames ? `<span>${esc(teacherNames)}</span>` : ""}${subjNames ? `<span class="pill ${a.resumed_at ? "resumed" : ""}">${esc(subjNames)} ${a.resumed_at ? "· resumed" : "absent"}</span>` : ""}
+        <a href="student.html#s=${esc(a.student_id)}" target="_blank" rel="noopener">Open profile</a></div></div>
+        <button class="iconbtn" data-action="close-modal" aria-label="Close">✕</button></div>
       <div class="modal-body">
+        <div>${loading || !hist ? `<div class="hint">Loading their history…</div>` : hist.error ? `<div class="hint">${esc(hist.error)}</div>` : hv.left}</div>
+        <div>
+        ${!loading && hv ? hv.right : ""}
         <div>
           <div class="hint">Absence</div>
           <div>Marked absent ${esc(new Date(a.marked_absent_at).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}))}${a.marked_absent_by ? " by " + esc(a.marked_absent_by) : ""} — last paid through ${esc(billLabel(a.last_paid_month))}.</div>
@@ -1515,6 +1624,7 @@ window.kumonPtcNav = function(client, role){
             <label class="field">Add a note<textarea name="note" rows="3" placeholder="e.g. Texted mom Sept 5, no reply yet"></textarea></label>
             <button type="submit" class="btn primary sm" style="align-self:flex-end;">Add note</button>
           </form>
+        </div>
         </div>
       </div>
       <div class="modal-foot">${resumeBtn}<button type="button" class="btn ghost" data-action="close-modal" style="margin-left:auto;">Close</button></div>
@@ -1551,7 +1661,7 @@ window.kumonPtcNav = function(client, role){
     if(!a) return;
     const s = students.find(x => x.id === a.student_id);
     if(!s) return;
-    $("#modal").innerHTML = `
+    $("#modal").classList.remove("wide"); $("#modal").innerHTML = `
       <div class="modal-head"><h3>Log a payment — ${esc(displayName(s))}</h3><button class="iconbtn" data-action="close-modal">✕</button></div>
       <form id="logPaymentForm" data-absence="${esc(a.id)}">
         <div class="modal-body">
@@ -1618,6 +1728,7 @@ window.kumonPtcNav = function(client, role){
     toast("Payment logged. Once a superadmin verifies it, they're back on the roster automatically.");
   }
   function closeModal(){
+    $("#modal").classList.remove("wide");
     $("#modalBackdrop").hidden = true;
     $("#modal").innerHTML = "";
     openNotesAbsenceId = null;
@@ -1670,6 +1781,11 @@ window.kumonPtcNav = function(client, role){
     }
     else if(action === "clear-bucket-filter"){ bucketFilter = null; render(); }
     else if(action === "open-details"){ openDetailsModal(btn.dataset.absence); }
+    else if(btn.dataset.chTab != null){
+      const box = btn.closest(".modal-body"); if(!box) return;
+      box.querySelectorAll("[data-ch-tab]").forEach(b => b.classList.toggle("on", b === btn));
+      box.querySelectorAll("[data-ch-panel]").forEach(pn => { pn.hidden = pn.dataset.chPanel !== btn.dataset.chTab; });
+    }
     else if(action === "log-payment"){ openLogPaymentModal(btn.dataset.absence); }
     else if(action === "resume-absence"){ resumeAbsence(btn.dataset.absence); }
   });
