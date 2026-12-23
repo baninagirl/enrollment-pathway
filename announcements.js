@@ -92,7 +92,20 @@
 
   /* ---------- menu link ---------- */
   var BELL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+  // Dec 23: an "Overview" link (the center at a glance) at the top of the menu, for admins and superadmins.
+  var CHART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></svg>';
+  function renderOverviewNav(){
+    var box = document.querySelector(".rail-pages"); if(!box) return;
+    var here = /overview\.html$/.test(location.pathname), ov = document.getElementById("navOverviewLink");
+    if(!ov){
+      ov = document.createElement("a"); ov.className = "navbtn" + (here ? " active" : ""); ov.id = "navOverviewLink"; ov.href = "overview.html"; ov.title = "Overview";
+      ov.innerHTML = (box.querySelector(".navbtn svg") ? CHART : "") + "Overview";
+      var first = box.querySelector(".navbtn:not(.rail-pipeline-mobile)"); box.insertBefore(ov, first || null);
+    }
+    ov.hidden = !(here || isAdmin());
+  }
   function renderNav(){
+    renderOverviewNav();
     var link = document.getElementById("navAnnLink");
     if(!link){
       var box = document.querySelector(".rail-pages"); if(!box) return;
