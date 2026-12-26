@@ -628,6 +628,12 @@ window.kumonPtcNav = function(client, role){
   const $$ = (sel, el) => Array.from((el||document).querySelectorAll(sel));
   function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
   function fmtPlain(v){ return v ? esc(v) : `<span class="lvl empty-lvl">—</span>`; }
+  // More than one achievement test in a month (phase167): one line per test, oldest first.
+  function testCell(h, key){
+    const extra = Array.isArray(h.extra_tests) ? h.extra_tests.filter(t => t && ["test_date","test_level","test_time","test_score","test_group"].some(k => String(t[k] || "").trim())) : [];
+    if(!extra.length) return `<td>${fmtPlain(h[key])}</td>`;
+    return `<td>${[h, ...extra].map((t, i) => `<div${i ? ` style="border-top:1px dashed var(--line, #e5e7eb); margin-top:3px; padding-top:3px;"` : ""}>${fmtPlain(t[key])}</div>`).join("")}</td>`;
+  }
 
   // Same Kumon cycle every other page uses: 21st through the 20th of the next calendar
   // month, named after whichever month holds the 20th.
@@ -890,11 +896,11 @@ window.kumonPtcNav = function(client, role){
         <td>${fmtPlain(h.nwu)}</td>
         <td>${fmtPlain(h.no_of_days)}</td>
         <td>${fmtPlain(h.no_of_months_current_level)}</td>
-        <td>${fmtPlain(h.test_date)}</td>
-        <td>${fmtPlain(h.test_level)}</td>
-        <td>${fmtPlain(h.test_time)}</td>
-        <td>${fmtPlain(h.test_score)}</td>
-        <td>${fmtPlain(h.test_group)}</td>
+        ${testCell(h, "test_date")}
+        ${testCell(h, "test_level")}
+        ${testCell(h, "test_time")}
+        ${testCell(h, "test_score")}
+        ${testCell(h, "test_group")}
         <td>${fmtPlain(h.award)}</td>
         <td>${fmtPlain(h.actual)}</td>
         <td>${h.closed_at ? esc(new Date(h.closed_at).toLocaleDateString()) : "—"}</td>

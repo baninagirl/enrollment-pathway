@@ -2015,7 +2015,7 @@ window.kumonPtcNav = function(client, role){
     let plan = ["Not set", "study plan · set one in Projection", ""];
     if(p){ draft = JSON.parse(JSON.stringify(p)); const sp = forwardStatus(p, e);
       plan = [esc(sp.label), "against the study plan", sp.key === "behind" ? "bad" : sp.key === "ahead" ? "good" : sp.key === "ontrack" ? "good" : ""]; }
-    const lastTest = [e, ...prof.history.filter(h => h.subject_enrollment_id === e.id).sort((a, b) => a.cycle_key < b.cycle_key ? 1 : -1)].find(r => r.test_level || r.test_score);
+    const lastTest = [e, ...prof.history.filter(h => h.subject_enrollment_id === e.id).sort((a, b) => a.cycle_key < b.cycle_key ? 1 : -1)].map(r => { const x = Array.isArray(r.extra_tests) ? r.extra_tests.filter(t => t && (t.test_level || t.test_score)) : []; return x.length ? x[x.length - 1] : r; }).find(r => r.test_level || r.test_score);   // the month's latest test (phase167)
     const now = bestPos(e.subject, e);
     const lvl = now ? bandName(e.subject, now.y) : normLevel(e.subject, e.current_level);
     return `<section class="stand">
@@ -2080,7 +2080,8 @@ window.kumonPtcNav = function(client, role){
       }
       const pts = progressPoints(e);
       const hist = prof.history.filter(h => h.subject_enrollment_id === e.id).sort((a, b) => a.cycle_key < b.cycle_key ? 1 : -1);
-      const test = r => r.test_level || r.test_score ? `${esc(r.test_level || "")} ${esc(r.test_score || "")}${r.test_time ? " · " + esc(r.test_time) : ""}${r.test_date ? `<div class="faint" style="font-size:11px;">${esc(r.test_date)}</div>` : ""}` : "—";
+      const test = r => [r, ...(Array.isArray(r.extra_tests) ? r.extra_tests : [])].map(test1).filter(x => x !== "—").join(`<div style="height:4px;"></div>`) || "—";   // phase167: every test that month
+      const test1 = r => r.test_level || r.test_score ? `${esc(r.test_level || "")} ${esc(r.test_score || "")}${r.test_time ? " · " + esc(r.test_time) : ""}${r.test_date ? `<div class="faint" style="font-size:11px;">${esc(r.test_date)}</div>` : ""}` : "—";
       return `<div class="card subj-card">
         <div class="subj-h">${pillSubj(e.subject)} <b>${esc(e.teacher || "No teacher")}</b> <span class="faint">· ${esc(e.mode || "—")}</span>
           <span class="grow"></span><span class="faint" style="font-size:12.5px;">${esc(slotsText(schedOf(e.id)) || "No class days set")}</span></div>

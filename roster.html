@@ -555,6 +555,12 @@
   .stable.rep-compact td.rep-ck, .stable.rep-compact th.rep-ck{ width:62px; padding-left:4px; padding-right:4px; }
   .stable.rep-compact .pill{ font-size:11.5px; padding:2px 8px; }
   .zun-wrap{ display:flex; flex-direction:column; gap:10px; }
+  /* More than one achievement test (phase167) */
+  #testList{ display:flex; flex-direction:column; gap:12px; }
+  .test-block{ display:flex; flex-direction:column; gap:10px; }
+  .test-block:not([data-first]){ border-top:1px solid var(--line, #e5e7eb); padding-top:12px; }
+  .test-block-h{ display:flex; align-items:center; justify-content:space-between; font-size:13px; }
+  td.multi-test > div + div{ border-top:1px dashed var(--line, #e5e7eb); margin-top:3px; padding-top:3px; }
   .zun-pick[hidden]{ display:none; }
   .zun-tick{ display:flex; align-items:center; gap:8px; font-size:13px; font-weight:500; color:var(--ink); cursor:pointer; }
   .zun-tick input{ width:auto; margin:0; accent-color:var(--accent); }
@@ -2319,7 +2325,7 @@ window.kumonPtcNav = function(client, role){
         .sort((a,b) => lastNameSortKey(a.student_id,a.student_name).localeCompare(lastNameSortKey(b.student_id,b.student_name)))
         .map(e => ({ source:"live", id:e.id, monitor_cycle:e.monitor_cycle, is_monitor:!!e.is_monitor, monitor_since:e.monitor_since, enrollment_type:e.enrollment_type, student_id:e.student_id, student_name:e.student_name, subject:e.subject, teacher:e.teacher, mode:e.mode, status:e.status||"active", current_level:e.current_level,
           lwc:e.lwc, nwu:e.nwu, no_of_days:e.no_of_days, no_of_months_current_level:e.no_of_months_current_level,
-          test_date:e.test_date, test_level:e.test_level, test_time:e.test_time, test_score:e.test_score, test_group:e.test_group }));
+          test_date:e.test_date, test_level:e.test_level, test_time:e.test_time, test_score:e.test_score, test_group:e.test_group, extra_tests:e.extra_tests }));
     }
     const cycleKey = monthKeyOf(viewMonth);
     return history
@@ -2336,7 +2342,7 @@ window.kumonPtcNav = function(client, role){
       .sort((a,b) => lastNameSortKey(a.student_id,a.student_name).localeCompare(lastNameSortKey(b.student_id,b.student_name)))
       .map(h => ({ source:"archived", id:h.id, payment_status:h.payment_status, payment_month:h.payment_month, monitor_cycle:h.monitor_cycle, is_monitor:!!h.is_monitor, monitor_since:h.monitor_since, enrollment_type:h.enrollment_type, student_id:h.student_id, student_name:h.student_name, subject:h.subject, teacher:h.teacher, mode:h.mode, status:"active", current_level:h.current_level,
         lwc:h.lwc, nwu:h.nwu, no_of_days:h.no_of_days, no_of_months_current_level:h.no_of_months_current_level,
-        test_date:h.test_date, test_level:h.test_level, test_time:h.test_time, test_score:h.test_score, test_group:h.test_group }));
+        test_date:h.test_date, test_level:h.test_level, test_time:h.test_time, test_score:h.test_score, test_group:h.test_group, extra_tests:h.extra_tests }));
   }
 
   function openCloseOutCandidates(){
@@ -2458,6 +2464,7 @@ window.kumonPtcNav = function(client, role){
       logHistory("backup", `Made a backup: Before close out ${cycleLabel}`);
     }
 
+    const extraCol = hasExtraTestsCol();
     const rows = candidates.map(e => ({
       subject_enrollment_id: e.id, student_id: e.student_id, student_name: e.student_name,
       subject: e.subject, teacher: e.teacher, mode: e.mode,
@@ -2466,6 +2473,7 @@ window.kumonPtcNav = function(client, role){
       goal_level: e.goal_level, goal_page: e.goal_page,
       lwc: e.lwc, nwu: e.nwu, no_of_days: e.no_of_days, no_of_months_current_level: e.no_of_months_current_level,
       test_date: e.test_date, test_level: e.test_level, test_time: e.test_time, test_score: e.test_score, test_group: e.test_group,
+      ...(extraCol ? { extra_tests: extraTestsOf(e) } : {}),
       award: e.award, actual: (e.lwc && String(e.lwc).trim()) ? e.lwc : e.actual,   // Actual = the month's last LWC (Nov 16)
       // Phase34: keep who was New / Monitor that month, so the report's sections still work for closed months.
       enrollment_type: e.enrollment_type || null, is_monitor: !!e.is_monitor, monitor_since: e.monitor_since || null, monitor_cycle: e.monitor_cycle || null,
@@ -2481,12 +2489,13 @@ window.kumonPtcNav = function(client, role){
     // put the exact prior values back rather than just guessing at blanks.
     // When resuming, also the archived ones that still show last month's numbers (the clearing never reached them).
     const archivedIds = new Set(archivedBefore.map(h => h.subject_enrollment_id));
-    const notCleared = enrollments.filter(e => archivedIds.has(e.id) && [e.nwu, e.no_of_days, e.no_of_months_current_level, e.test_date, e.test_level, e.test_time, e.test_score, e.test_group].some(v => v != null && String(v).trim() !== ""));
+    const notCleared = enrollments.filter(e => archivedIds.has(e.id) && (extraTestsOf(e).length || [e.nwu, e.no_of_days, e.no_of_months_current_level, e.test_date, e.test_level, e.test_time, e.test_score, e.test_group].some(v => v != null && String(v).trim() !== "")));
     const toClear = [...candidates, ...notCleared];
     const priorFieldValues = toClear.map(e => ({
       id: e.id, actual: e.actual,
       lwc: e.lwc, nwu: e.nwu, no_of_days: e.no_of_days, no_of_months_current_level: e.no_of_months_current_level,
-      test_date: e.test_date, test_level: e.test_level, test_time: e.test_time, test_score: e.test_score, test_group: e.test_group
+      test_date: e.test_date, test_level: e.test_level, test_time: e.test_time, test_score: e.test_score, test_group: e.test_group,
+      ...(extraCol ? { extra_tests: extraTestsOf(e) } : {})
     }));
     const candidateIds = toClear.map(e => e.id);
     // Actual is filled in for every subject of the month, including ones archived before a stop.
@@ -2495,6 +2504,10 @@ window.kumonPtcNav = function(client, role){
     closeOutProgress(`Archiving ${cycleLabel}…`);
     let { data: insertedHistory, error: histError } = rows.length ? await sbClient.from("enrollment_monthly_history").insert(rows).select() : { data: [], error: null };
     // phase122 not run yet: close out without the schedule / date columns rather than not at all
+    if(histError && /extra_tests/.test(histError.message || "")){   // phase167 run on enrollments but not history: keep the first test, as before
+      rows.forEach(r => { delete r.extra_tests; });
+      ({ data: insertedHistory, error: histError } = await sbClient.from("enrollment_monthly_history").insert(rows).select());
+    }
     if(histError && /schedule_slots|enrolled_on/.test(histError.message || "")){
       rows.forEach(r => { delete r.schedule_slots; delete r.enrolled_on; });
       ({ data: insertedHistory, error: histError } = await sbClient.from("enrollment_monthly_history").insert(rows).select());
@@ -2505,6 +2518,7 @@ window.kumonPtcNav = function(client, role){
     const clearedFields = {   // LWC carries over — it's the child's level and page (phase105)
       nwu: null, no_of_days: null, no_of_months_current_level: null,
       test_date: null, test_level: null, test_time: null, test_score: null, test_group: null,
+      ...(extraCol ? { extra_tests: [] } : {}),
       updated_at: new Date().toISOString()
     };
     // Cleared in chunks and checked: a refused update returns no rows, so count what really cleared.
@@ -2583,6 +2597,18 @@ window.kumonPtcNav = function(client, role){
     );
   }
 
+  /* More than one achievement test in a month (Dec 26, phase167): the first sits in the usual test fields,
+     the others in extra_tests. The report shows one line per test, oldest first. */
+  const TEST_KEYS = ["test_date", "test_level", "test_time", "test_score", "test_group"];
+  function extraTestsOf(r){ return Array.isArray(r && r.extra_tests) ? r.extra_tests.filter(t => t && TEST_KEYS.some(k => String(t[k] || "").trim())) : []; }
+  function testCell(r, key, one){
+    one = one || fmtPlain;
+    const extra = extraTestsOf(r);
+    if(!extra.length) return `<td>${one(r[key])}</td>`;
+    return `<td class="multi-test">${[r, ...extra].map(t => `<div>${one(t[key])}</div>`).join("")}</td>`;
+  }
+  // Has phase167 been run? (the extra_tests column comes back on every enrollment once it has)
+  function hasExtraTestsCol(){ return enrollments.some(e => Object.prototype.hasOwnProperty.call(e, "extra_tests")); }
   /* Report columns (Nov 24). During Reporting time, Tag and No. of days move to the far right (Joan's request),
      so the columns she types from read in the same order as the KSIS sheet. */
   const REP_COLS = {
@@ -2590,9 +2616,9 @@ window.kumonPtcNav = function(client, role){
     tag: ["Tag", r => `<td>${r.archived ? `<span class="lvl empty-lvl" title="Archived snapshots don't keep the reporting tag.">—</span>` : reportTagPill(r.enrollment_type, r)}</td>`],
     lwc: ["LWC", r => `<td>${fmtPlain(r.lwc)}</td>`], nwu: ["NWU", r => `<td>${fmtPlain(r.nwu)}</td>`],
     days: ["No. of days", r => `<td>${fmtPlain(r.no_of_days)}</td>`], months: ["No. of months", r => `<td>${fmtPlain(r.no_of_months_current_level)}</td>`],
-    tdate: ["Test date", r => `<td>${fmtPlain(r.test_date)}</td>`], tlevel: ["Test level", r => `<td>${fmtPlain(r.test_level)}</td>`],
-    ttime: ["Test time", r => `<td>${repOnNow() && r.test_time ? esc(String(r.test_time).replace(/\s*MINUTES?\b/i, " min").replace(/\s*MINS?\b/i, " min")) : fmtPlain(r.test_time)}</td>`], tscore: ["Test score", r => `<td>${fmtPlain(r.test_score)}</td>`],
-    tgroup: ["Test group", r => `<td>${fmtPlain(r.test_group)}</td>`], grade: ["Grade", r => `<td>${esc(gradeFor(r.student_id) || "—")}</td>`],
+    tdate: ["Test date", r => testCell(r, "test_date")], tlevel: ["Test level", r => testCell(r, "test_level")],
+    ttime: ["Test time", r => testCell(r, "test_time", v => repOnNow() && v ? esc(String(v).replace(/\s*MINUTES?\b/i, " min").replace(/\s*MINS?\b/i, " min")) : fmtPlain(v))], tscore: ["Test score", r => testCell(r, "test_score")],
+    tgroup: ["Test group", r => testCell(r, "test_group")], grade: ["Grade", r => `<td>${esc(gradeFor(r.student_id) || "—")}</td>`],
     pay: ["Payment", (r, editable) => `<td>${editable ? fmtPaymentPill(r.student_id, reportPaymentMonth()) + potentialAbsentPill(r) : livePaymentPillClosed(r.student_id, r.payment_month || reportPaymentMonth(), monthKeyOf(viewMonth))}</td>`],
     mode: ["Mode", r => `<td>${fmtMode(r.mode)}</td>`]
   };
@@ -2755,15 +2781,8 @@ window.kumonPtcNav = function(client, role){
             <label class="field">No. of days${numberInput("no_of_days", e.no_of_days)}</label>
             <label class="field">No. of months (current level)${numberInput("no_of_months_current_level", e.no_of_months_current_level, true)}</label>
           </div>
-          <div class="field-row">
-            <label class="field">Test date<input type="date" name="test_date_pick" value="${esc(testDateIso(e.test_date))}"></label>
-            <label class="field">Test level${testLevelSelect(e.subject, e.test_level)}</label>
-          </div>
-          <div class="field-row">
-            <label class="field">Test time<input type="text" name="test_time" value="${v("test_time")}" placeholder="e.g. 5 MINUTES"></label>
-            <label class="field">Test score<input type="text" name="test_score" value="${v("test_score")}" placeholder="e.g. 100/100"></label>
-          </div>
-          <label class="field">Test group${testGroupSelect(e.test_group)}</label>
+          <div id="testList">${[e, ...extraTestsOf(e)].map((t, i) => testBlockHtml(e.subject, t, i)).join("")}</div>
+          <button type="button" class="btn sm" data-action="add-test" style="align-self:flex-start;">+ Add another test</button>
         </div>
         <div class="modal-foot">
           <div></div>
@@ -3016,6 +3035,22 @@ window.kumonPtcNav = function(client, role){
     const lv = levelsFor(subject), v = String(value || "").trim(), up = v.toUpperCase();
     const hit = lv.find(l => l === up);
     return `<select name="test_level"><option value="">—</option>${v && !hit ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ""}${lv.map(l => `<option value="${l}" ${l === hit ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+  }
+  // One achievement test's fields in the report form. The first has no heading or Remove (it's the usual test fields).
+  function testBlockHtml(subject, t, i){
+    t = t || {};
+    return `<div class="test-block"${i ? "" : ` data-first="1"`}>
+      ${i ? `<div class="test-block-h"><b>Another test</b><button type="button" class="btn sm ghost" data-action="remove-test">Remove</button></div>` : ""}
+      <div class="field-row">
+        <label class="field">Test date<input type="date" name="test_date_pick" value="${esc(testDateIso(t.test_date))}"></label>
+        <label class="field">Test level${testLevelSelect(subject, t.test_level)}</label>
+      </div>
+      <div class="field-row">
+        <label class="field">Test time<input type="text" name="test_time" value="${esc(t.test_time || "")}" placeholder="e.g. 5 MINUTES"></label>
+        <label class="field">Test score<input type="text" name="test_score" value="${esc(t.test_score || "")}" placeholder="e.g. 100/100"></label>
+      </div>
+      <label class="field">Test group${testGroupSelect(t.test_group)}</label>
+    </div>`;
   }
   function testGroupSelect(value){
     const v = String(value || "").trim(), hit = ["1","2","3"].find(g => g === v.replace(/^group\s*/i, ""));
@@ -3511,6 +3546,21 @@ window.kumonPtcNav = function(client, role){
       e.preventDefault();
       const fd = new FormData(e.target);
       const id = editingReportId;
+      // Every test in the form, oldest first: the first goes in the usual test fields, the rest in extra_tests (phase167).
+      const oldTestDate = (enrollments.find(en => en.id === id) || {}).test_date;
+      const col = k => fd.getAll(k).map(x => String(x || "").trim());
+      const dates = col("test_date_pick"), lvls = col("test_level"), times = col("test_time"), scores = col("test_score"), groups = col("test_group");
+      let tests = dates.map((d, i) => ({
+        test_date: d ? testDateText(d) : (i === 0 && !testDateIso(oldTestDate) ? (oldTestDate || null) : null),   // an old typed date is kept unless a date is picked
+        test_level: lvls[i] || null, test_time: times[i] || null, test_score: scores[i] || null, test_group: groups[i] || null
+      }));
+      const blank = { test_date: null, test_level: null, test_time: null, test_score: null, test_group: null };
+      tests = tests.filter((t, i) => i === 0 || TEST_KEYS.some(k => t[k]));
+      if(!TEST_KEYS.some(k => tests[0][k])) tests.shift();
+      tests = tests.map((t, i) => ({ t, i })).sort((a, b) => (testDateIso(a.t.test_date) || "9999") < (testDateIso(b.t.test_date) || "9999") ? -1 : (testDateIso(a.t.test_date) || "9999") > (testDateIso(b.t.test_date) || "9999") ? 1 : a.i - b.i).map(x => x.t);
+      const testsPatch = { ...blank, ...(tests[0] || {}) };
+      if(hasExtraTestsCol()) testsPatch.extra_tests = tests.slice(1);
+      else if(tests.length > 1){ alert("Only the first test can be saved until phase167-more-tests.sql is run in Supabase. The others weren't saved."); }
       const patch = {
         lwc: fd.get("lwc_level") !== null
           ? ([[fd.get("lwc_level"), fd.get("lwc_page")].filter(Boolean).join(" "), fd.get("zun_on") && fd.get("zun_level") ? [fd.get("zun_level"), fd.get("zun_page")].filter(Boolean).join(" ") : ""].filter(Boolean).join(", ") || null)
@@ -3518,11 +3568,7 @@ window.kumonPtcNav = function(client, role){
         nwu: fd.get("nwu") || null,
         no_of_days: fd.get("no_of_days") || null,
         no_of_months_current_level: fd.get("no_of_months_current_level") || null,
-        test_date: fd.get("test_date_pick") ? testDateText(fd.get("test_date_pick")) : (testDateIso((enrollments.find(en => en.id === editingReportId) || {}).test_date) ? null : ((enrollments.find(en => en.id === editingReportId) || {}).test_date || null)),
-        test_level: fd.get("test_level") || null,
-        test_time: fd.get("test_time") || null,
-        test_score: fd.get("test_score") || null,
-        test_group: fd.get("test_group") || null,
+        ...testsPatch,
         updated_at: new Date().toISOString()
       };
       const reportEnrollment = enrollments.find(en => en.id === id);
@@ -3689,6 +3735,11 @@ window.kumonPtcNav = function(client, role){
     else if(action === "rep-prev"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()-1, 1); renderBoth(); ensureHistory().then(n => { if(n) renderBoth(); }); }
     else if(action === "rep-next"){ viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth()+1, 1); renderBoth(); ensureHistory().then(n => { if(n) renderBoth(); }); }
     else if(action === "open-duplicates"){ openDuplicatesModal(); }
+    else if(action === "add-test"){
+      const list = $("#testList"), en = enrollments.find(x => x.id === editingReportId);
+      if(list){ list.insertAdjacentHTML("beforeend", testBlockHtml(en ? en.subject : "", {}, list.children.length || 1)); const ins = list.lastElementChild.querySelector("input"); if(ins) ins.focus(); }
+    }
+    else if(action === "remove-test"){ const b = btn.closest(".test-block"); if(b && !b.dataset.first) b.remove(); }
     else if(action === "merge-pair"){
       const picked = document.querySelector(`input[name="keep_${btn.dataset.idx}"]:checked`);
       const keepId = picked ? picked.value : btn.dataset.a;
