@@ -768,7 +768,7 @@ window.kumonPtcNav = function(client, role){
       const today = todayISO(), ym = soaMonth(), wk = mondayOf(today);
       const histFrom = addDays(wk, -8 * 7 - 1), since14 = new Date(Date.now() - 14 * MS_DAY).toISOString(), since7 = new Date(Date.now() - 7 * MS_DAY).toISOString();
       const [students, enr, receipts, absences, soas, settings, profiles, weeks, history] = await Promise.all([
-        fetchAll("students", "id,name,first_name,last_name,age_grade,monthly_tuition,tuition_custom,status", q => q.order("id")),
+        fetchAll("students", "id,name,first_name,last_name,age_grade,monthly_tuition,tuition_custom,status,first_day", q => q.order("id")),
         fetchAll("subject_enrollments", "id,student_id,subject,teacher,status,mode,enrolled_on", q => q.order("id")),
         fetchAll("payment_receipts", "id,student_id,covers_month,amount,status,allocation,reference_number,uploaded_by,created_at", q => q.gte("covers_month", shiftMonth(ym, -14) + "-01").order("id")),
         fetchAll("absence_records", "id,student_id,subject_enrollment_ids,last_paid_month,marked_absent_at,resumed_at", q => q.order("id")),

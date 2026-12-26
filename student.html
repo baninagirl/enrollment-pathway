@@ -1774,7 +1774,10 @@ window.kumonPtcNav = function(client, role){
         const due = ptcDue(n, m); if(!due || due > limit) continue;
         rows.push({ student_id: P.student.id, month_no: n, due_date: due, status: "done", done_on: x.date || todayISO(), note: [m && m.note, "PTC week meeting"].filter(Boolean).join("\n"), by_name: myName(), ptc_session_id: id, updated_at: new Date().toISOString() });
       }
-      if(rows.length){ const r = await sbClient.from("ptc_milestones").upsert(rows, { onConflict:"student_id,month_no" }).select(); if(!r.error && r.data) r.data.forEach(d => { const i = P.milestones.findIndex(y => y.month_no === d.month_no); if(i >= 0) P.milestones[i] = d; else P.milestones.push(d); }); }
+      // Dec 26: try 3 times, and say so if it still doesn't save (it used to fail quietly)
+      if(rows.length){ let r = null; for(let t = 0; t < 3; t++){ if(t) await new Promise(ok => setTimeout(ok, 1000 * t)); r = await sbClient.from("ptc_milestones").upsert(rows, { onConflict:"student_id,month_no" }).select(); if(!r.error) break; }
+        if(r.error){ console.warn(r.error); alert("The meeting is saved, but this child's first-year PTC couldn't be marked done (connection problem).\n\nPress Save note again in a moment."); }
+        else if(r.data) r.data.forEach(d => { const i = P.milestones.findIndex(y => y.month_no === d.month_no); if(i >= 0) P.milestones[i] = d; else P.milestones.push(d); }); }
     }
     if(status !== "done" && wasDone){
       const r = await sbClient.from("ptc_milestones").update({ status:"open", done_on:null, ptc_session_id:null, updated_at: new Date().toISOString() }).eq("ptc_session_id", id).eq("status", "done").select();

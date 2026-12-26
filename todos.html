@@ -1166,11 +1166,15 @@ window.kumonPtcNav = function(client, role){
     }catch(e){ missing = /teacher_todos|schema cache|does not exist/i.test(String(e.message || "")); if(!missing) toast("Couldn't load to-dos — refresh to try again."); }
     if(isAdmin() && !profiles.length){
       await loadTeacherGroups();
-      const { data } = await sbClient.from("profiles").select("id,email,role,teacher_name,access_removed_at").order("teacher_name");
+      const { data, error } = await sbClient.from("profiles").select("id,email,role,teacher_name,access_removed_at").order("teacher_name");
+      // Dec 26: a failed load used to look like "no teachers" (every list empty); say so instead
+      if(error){ console.warn(error); toast("Couldn't load the team's lists — refresh the page to try again."); profilesFailed = true; }
+      else profilesFailed = false;
       profiles = (data || []).filter(p => !p.access_removed_at && (p.teacher_name || p.id === currentUser.id || p.role === "admin" || p.role === "superadmin"));
     }
     loaded = true;
   }
+  let profilesFailed = false;
 
   /* ---------- rendering ---------- */
   const flagSvg = on => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="${on ? "var(--warn)" : "none"}" stroke="${on ? "var(--warn)" : "currentColor"}" stroke-width="1.8" stroke-linejoin="round"><path d="M6 21V4h11l-1.5 4L17 12H6"/></svg>`;
@@ -1453,6 +1457,7 @@ window.kumonPtcNav = function(client, role){
     const view = $("#view");
     const tIn = $("#rmText"), keep = tIn ? { t: tIn.value, n: ($("#rmNote") || {}).value || "", d: ($("#rmDue") || {}).value || "", f: !!($("#rmFlag") && $("#rmFlag").classList.contains("on")), focus: document.activeElement === tIn } : null;
     if(missing){ view.innerHTML = `<div class="banner">The to-do list needs phase144-teacher-todos.sql (and phase145) to be run in Supabase first.</div>`; return; }
+    if(profilesFailed && isAllView()){ view.innerHTML = `<div class="banner">Couldn't load the team's to-do lists (connection problem). Refresh the page to try again — nothing has been lost.</div>`; $("#pageHead").innerHTML = ""; return; }
     const who = isAdmin() ? `<label class="rm-who">Showing <select id="rmWhose">${ownerOptions(ownerId(), true).replace(">My list<", ">My to-dos<").replace(/>For /g, ">").replace(/>Everyone \(all (\d+) teachers\)</, ">All teachers<").replace(/>Everyone in ([^<(]+?) \(\d+\)</g, ">All of $1<")}</select></label>` : "";
     $("#pageHead").innerHTML = `<div class="rm-top"><div><div class="td-kicker">To-dos</div><h1 class="rm-h1">${ui.whose === ALL ? "All teachers' to-dos" : isGroupKey(ui.whose) ? esc(groupShort(teacherGroups.find(g => "group:" + g.key === ui.whose) || { name: "Group" })) + " to-dos" : ownerId() === currentUser.id ? "Your to-dos" : esc(nameOfUser(ownerId())) + "'s to-dos"}</h1></div>
       <div class="rm-top-r">${who}<div class="rm-seg" role="group" aria-label="View"><button type="button" data-act="view" data-v="board" aria-pressed="${ui.view === "board"}">Board</button><button type="button" data-act="view" data-v="list" aria-pressed="${ui.view === "list"}">List</button><button type="button" data-act="view" data-v="calendar" aria-pressed="${ui.view === "calendar"}">Calendar</button></div></div></div>`;
@@ -1489,6 +1494,7 @@ window.kumonPtcNav = function(client, role){
     if(owner === "multi"){ const names = owners.map(nameOfUser); toast(shared ? `Added 1 shared to-do for ${owners.length} people. Done by one = done for all.` : `Added ${what} to ${owners.length} lists.`); logHistory("todo_assign", `Gave ${names.join(", ")} ${shared ? "a shared" : "a"} to-do: ${text}`, data && data[0] && data[0].id); }
     else if(owner === ALL || isGroupKey(owner)){ const who = owner === ALL ? "every teacher" : groupShort(teacherGroups.find(g => "group:" + g.key === owner) || {}); toast(`Added ${what} to ${owners.length} ${owners.length === 1 ? "teacher's list" : "teachers' lists"}.`); logHistory("todo_assign", `Gave ${who} (${owners.length}) ${what}: ${lines.join("; ").slice(0, 300)}`); }
     else if(lines.length > 1) toast(`Added ${lines.length} to-dos.`);
+    else if(owner === currentUser.id && isAllView()) toast(`Added ${what} to your own list — pick “My to-dos” in Showing to see it.`);   // Dec 26
     else if(owner !== currentUser.id){ toast(`Added to ${nameOfUser(owner)}'s list.`); logHistory("todo_assign", `Gave ${nameOfUser(owner)} a to-do: ${text}`, data && data[0] && data[0].id); }
   }
   // Phones: the tabs above the board jump to a column, and follow along when you swipe.
@@ -1520,6 +1526,7 @@ window.kumonPtcNav = function(client, role){
     todos.push(...(data || []));
     render(); focusQa();
     if(owner !== currentUser.id) toast(`Added to ${nameOfUser(owner)}'s list.`);
+    else if(isAllView()) toast("Added to your own list — pick “My to-dos” in Showing to see it.");   // Dec 26: this view only shows teachers' lists
   }
   document.addEventListener("submit", e => {
     const f = e.target.closest && e.target.closest("[data-qa-form]"); if(!f) return;

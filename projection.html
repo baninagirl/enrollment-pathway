@@ -2247,9 +2247,15 @@ window.kumonPtcNav = function(client, role){
     }
     if(error){ alert("Couldn't save: " + error.message); return; }
     logHistory(isNew ? "projection_new" : "projection_edit", `${isNew ? "Set up" : "Updated"} ${draft.subject} projection: ${displayName(draft.student_id, e && e.student_name)} (${row.start_level} ${row.start_page})`, data && data[0] && data[0].id, row);
-    await loadProjections();
-    draft = JSON.parse(JSON.stringify(projectionFor(row.subject_enrollment_id) || row));
-    draftDirty = false; draftTouched = false; renderDetail(); toast("Saved.");
+    // Dec 26: put the saved row (what the database sent back) into the list straight away, instead of trusting a re-read
+    // that can fail and fall back to the old copy — then a second Save would put the old plan back.
+    const saved = data && data[0];
+    if(saved){ const i = projections.findIndex(x => x.id === saved.id || x.subject_enrollment_id === saved.subject_enrollment_id); if(i >= 0) projections[i] = saved; else projections.push(saved); }
+    const reread = await loadProjections();
+    { const back = projectionFor(row.subject_enrollment_id); if(saved && (!back || back.updated_at < saved.updated_at)){ const i = projections.indexOf(back); if(i >= 0) projections[i] = saved; else projections.push(saved); } }
+    draft = JSON.parse(JSON.stringify(projectionFor(row.subject_enrollment_id) || saved || row));
+    draftDirty = false; draftTouched = false; renderDetail();
+    toast(reread ? "Saved." : "Saved. Couldn't refresh the other projections — reload the page if anything looks out of date.");
   }
 
   /* ======================= events ======================= */

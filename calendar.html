@@ -1106,7 +1106,7 @@ window.kumonPtcNav = function(client, role){
     calReloadKinds.add(kind); clearTimeout(calReloadTimer);
     calReloadTimer = setTimeout(async () => {
       const kinds = new Set(calReloadKinds); calReloadKinds.clear();
-      if(kinds.has("full")){ kinds.add("schedules"); kinds.add("enrollments"); }
+      if(kinds.has("full")){ kinds.add("schedules"); kinds.add("enrollments"); kinds.add("attendance"); kinds.add("moves"); }
       await Promise.all([kinds.has("schedules") && loadSchedules(), kinds.has("enrollments") && loadEnrollments(), kinds.has("attendance") && loadAttendance(), kinds.has("moves") && loadMoves()].filter(Boolean));
       renderCalendar();
     }, 1500);
@@ -1114,7 +1114,14 @@ window.kumonPtcNav = function(client, role){
   // A new week (or a tab left open overnight): reload this week's ticks.
   let calWeekShown = null;
   // Moves switch over on Sunday (to the coming week), ticks on Monday — both are part of what's shown.
-  setInterval(async () => { if(!started) return; const wk = currentWeekStart() + "|" + moveWeekStart(); if(calWeekShown && wk !== calWeekShown){ calWeekShown = wk; await Promise.all([loadBookings(), loadAttendance(), loadMoves()]); renderCalendar(); } else calWeekShown = wk; }, 60 * 1000);
+  // Dec 26: also re-try every minute while this week's ticks or moves haven't loaded (a failed switch-over used to leave last week's on screen).
+  setInterval(async () => {
+    if(!started) return;
+    const wk = currentWeekStart() + "|" + moveWeekStart();
+    if((calWeekShown && wk !== calWeekShown) || attWeekLoaded !== currentWeekStart() || movesWeekLoaded !== moveWeekStart()){
+      calWeekShown = wk; await Promise.all([loadBookings(), loadAttendance(), loadMoves()]); renderCalendar();
+    } else calWeekShown = wk;
+  }, 60 * 1000);
 
   let started = false;
   async function startApp(){
@@ -1152,7 +1159,8 @@ window.kumonPtcNav = function(client, role){
 
   async function loadSchedules(){
     const { data, error } = await fetchAll("schedules", "*", q => q.eq("status","active").order("id"));
-    if(error){ console.warn(error); return; }   // keep what's on screen; a failed reload must not empty the Calendar
+    if(error){ console.warn(error); if(!schedules.length) calLoadWarn("Couldn't load the classes — reload the page."); return; }   // keep what's on screen; a failed reload must not empty the Calendar
+    { const b = document.getElementById("calLoadBanner"); if(b && /classes/.test(b.textContent)) b.remove(); }
     // Newest first, so when a subject's schedule was saved more than once the latest copy is the one shown.
     schedules = calReplay("schedules", (data || []).slice()).sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
   }
@@ -1176,11 +1184,26 @@ window.kumonPtcNav = function(client, role){
     }
     return { data: out, error: null };
   }
+  // Dec 26: which week's ticks and moves are on screen, and a red note when they couldn't be loaded
+  let attWeekLoaded = null, movesWeekLoaded = null;
+  function calLoadWarn(msg){
+    let el = document.getElementById("calLoadBanner");
+    if(!msg){ if(el && attWeekLoaded === currentWeekStart() && movesWeekLoaded === moveWeekStart()) el.remove(); return; }
+    if(!el){ el = document.createElement("div"); el.id = "calLoadBanner"; el.style.cssText = "background:var(--bad-soft);color:var(--bad);font-weight:600;font-size:13px;border-radius:10px;padding:10px 12px;margin:0 0 12px;";
+      const host = document.querySelector(".main .page-head") || document.querySelector(".main"); if(host && host.parentNode) host.insertAdjacentElement("afterend", el); }
+    el.dataset.kind = "ticks moves"; el.textContent = msg;
+  }
   async function loadAttendance(){
     // This week's check-offs. Older pages saved the week as the day before Monday (a time-zone slip), so both are read.
     const wk = currentWeekStart();
     const { data, error } = await fetchAll("schedule_attendance", "*", q => q.in("week_start", [wk, legacyWeekStart(wk)]).order("schedule_id").order("day").order("week_start"));
-    if(error){ console.warn(error); return; }   // keep the ticks on screen; never wipe them because one reload failed
+    if(error){
+      console.warn(error);
+      // keep this week's ticks on screen if one reload failed — but never show LAST week's ticks as this week's
+      if(attWeekLoaded !== wk){ attendance = []; calLoadWarn("Couldn't load this week's ticks — retrying. Don't tick anyone until they show, or reload the page."); }
+      return;
+    }
+    attWeekLoaded = wk; calLoadWarn(null);
     // Prefer this week's proper row over a legacy one for the same student/day.
     const rows = (data || []).slice().sort((a,b) => (a.week_start === wk) - (b.week_start === wk));
     const byKey = new Map(); rows.forEach(r => byKey.set(r.schedule_id + "|" + r.day, r));
@@ -1237,10 +1260,11 @@ window.kumonPtcNav = function(client, role){
     const { data, error } = await fetchAll("schedule_moves", "*", q => q.eq("week_start", moveWeekStart()).order("id"));
     if(error){
       console.warn("moves:", error);
-      if(/does not exist|schema cache/i.test(error.message || "")) movesReady = false;
-      return;   // keep what's on screen
+      if(/does not exist|schema cache/i.test(error.message || "")){ movesReady = false; movesWeekLoaded = moveWeekStart(); }
+      else if(movesWeekLoaded !== moveWeekStart()){ moves = []; inMoves = []; calLoadWarn("Couldn't load this week's class moves — retrying. Some children may show on their usual day."); }
+      return;   // keep this week's moves on screen
     }
-    movesReady = true;
+    movesReady = true; movesWeekLoaded = moveWeekStart(); calLoadWarn(null);
     moves = data || [];
     const inc = await fetchAll("schedule_moves", "*", q => q.eq("to_week", moveWeekStart()).order("id"));
     // keep the make-ups on screen if they couldn't be read (connection drop) — only clear them when the column doesn't exist yet (Dec 1 fix)

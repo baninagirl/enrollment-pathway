@@ -5485,6 +5485,14 @@ window.kumonPtcNav = function(client, role){
       await guardWrite(async ()=>{
         await db.collection("diagnostics").doc(id).update({ outcome });
         reopenedOutcomes.delete(id);
+        // Dec 26: booking the test set them to "Diagnostic scheduled"; put back the status that matches the subject
+        // they're still studying (on monitor schedule, or Active), so they're back on those lists.
+        { const st = studentById(d.studentId);
+          if(st && st.status === "diagnostic_scheduled"){
+            const back = stillStudying.some(isMonitorEnrollment) ? "monitor_schedule" : "active";
+            try{ await db.collection("students").doc(d.studentId).update({ status: back }); st.status = back; }
+            catch(err){ console.warn(err); toast("Test marked, but the child's status couldn't be put back — open Edit details and set it."); }
+          } }
         logHistory("mark_outcome", `Marked ${d.studentName || "a student"}'s diagnostic outcome: ${outcome}${subject ? " — " + subject : ""}`, "diagnostic", id);
         toast(`Marked not enrolled for this test. ${d.studentName || "The child"} keeps ${[...new Set(stillStudying.map(e => e.subject).filter(Boolean))].join(" and ") || "their subject"}.`);
       });

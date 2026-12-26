@@ -2007,7 +2007,7 @@ window.kumonPtcNav = function(client, role){
       tdLoad("PTC done", async () => { D.ms = await selectAll("ptc_milestones", "student_id,month_no,due_date,status,done_on", q => q.gte("done_on", monthKey() + "-01").order("student_id")); }),
       tdLoad("payments", async () => { D.rec = await selectAll("payment_receipts", "student_id,covers_month,status,created_at", q => q.gte("covers_month", payYm() + "-01").lte("covers_month", monthEndOf(payYm())).order("student_id").order("id")); }),
       // days the center was closed (Dec 21): set by admins in the "Children without worksheets" list; a missing row means none
-      tdLoad("closed days", async () => { const { data, error } = await sbClient.from("settings").select("value").eq("id", "closed_days").maybeSingle(); if(error) throw error;
+      tdLoad("closed days", async () => { const { data, error } = await sbClient.from("settings").select("value").eq("id", "closed_days").maybeSingle(); D.closedFailed = !!error; if(error) throw error;
         D.closed = (data && data.value && Array.isArray(data.value.dates)) ? data.value.dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort() : []; wsHomeCache = null; }),
       tdLoad("absences", async () => { D.abs = await selectAll("absence_records", "student_id,subject_enrollment_ids,last_paid_month,marked_absent_at,resumed_at", q => q.order("marked_absent_at").order("id")); }),
       loadToday(),
@@ -2181,18 +2181,25 @@ window.kumonPtcNav = function(client, role){
     if(!isAdmin() && !days.length) return "";
     return `<div class="td-slot-h" style="margin-top:18px"><b>Days the center was closed</b><span>${days.length}</span></div>
       <div class="card td-closed-box"><p class="td-closed-dek">These days don't count as missed visits.</p>
-        ${chips ? `<div class="td-closed-list">${chips}</div>` : `<div class="td-empty" style="padding:2px 0 6px">None yet.</div>`}
+        ${D.closedFailed ? `<div class="td-empty" style="padding:2px 0 6px">Couldn't load the saved closed days — reload the page to see them.</div>` : chips ? `<div class="td-closed-list">${chips}</div>` : `<div class="td-empty" style="padding:2px 0 6px">None yet.</div>`}
         ${isAdmin() ? `<form class="td-closed-add" data-closed-form><input type="date" name="d" required max="${esc(todayISO())}" aria-label="Day the center was closed"><button type="submit" class="td-mark">Mark closed</button></form>` : ""}</div>`;
   }
   let closedSaving = false;
-  async function saveClosedDays(next, summary){
+  // Dec 26: read the saved list first and change only this one day, so a list that didn't load (or another admin's
+  // newer day) is never written over.
+  async function saveClosedDays(change, summary){
     if(closedSaving) return; closedSaving = true;
-    const before = D.closed.slice();
     const body = $("#tdBody"), keep = () => { const y = body ? body.scrollTop : 0; render(); paintDrawer(); if(body) body.scrollTop = y; };
-    D.closed = [...new Set(next)].sort(); wsHomeCache = null; keep();
-    const { error } = await sbClient.from("settings").upsert({ id: "closed_days", value: { dates: D.closed } });
+    const cur = await sbClient.from("settings").select("value").eq("id", "closed_days").maybeSingle();
+    if(cur.error){ closedSaving = false; toast("Couldn't check the saved closed days — check your connection and try again."); return; }
+    let dates = (cur.data && cur.data.value && Array.isArray(cur.data.value.dates)) ? cur.data.value.dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+    if(change.add) dates.push(change.add);
+    if(change.remove) dates = dates.filter(x => x !== change.remove);
+    dates = [...new Set(dates)].sort();
+    const { error } = await sbClient.from("settings").upsert({ id: "closed_days", value: { dates } });
     closedSaving = false;
-    if(error){ console.warn(error); D.closed = before; wsHomeCache = null; keep(); toast("Couldn't save the closed day — check your connection and try again."); return; }
+    if(error){ console.warn(error); toast("Couldn't save the closed day — check your connection and try again."); return; }
+    D.closed = dates; D.closedFailed = false; wsHomeCache = null; keep();
     logHistory("closed_days", summary, "closed_days", { dates: D.closed });
     toast(summary);
   }
@@ -2202,13 +2209,13 @@ window.kumonPtcNav = function(client, role){
     const d = f.elements.d.value; if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
     if((D.closed || []).includes(d)){ toast("That day is already marked closed."); return; }
     const nice = new Date(T(d)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
-    saveClosedDays([...(D.closed || []), d], `Marked ${nice} as a day the center was closed`);
+    saveClosedDays({ add: d }, `Marked ${nice} as a day the center was closed`);
   });
   document.addEventListener("click", e => {
     const b = e.target.closest && e.target.closest("[data-closed-del]"); if(!b || !isAdmin()) return;
     e.stopPropagation();
     const d = b.dataset.closedDel, nice = new Date(T(d)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
-    saveClosedDays((D.closed || []).filter(x => x !== d), `Removed ${nice} from the days the center was closed`);
+    saveClosedDays({ remove: d }, `Removed ${nice} from the days the center was closed`);
   }, true);
 
   /* ---------- marking a child from the "without worksheets" list (same rows the Calendar uses) ---------- */

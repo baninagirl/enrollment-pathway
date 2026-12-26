@@ -2266,8 +2266,10 @@ window.kumonPtcNav = function(client, role){
       });
     }
     if(!rows.length) return;
-    const { error } = await sbClient.from("ptc_milestones").upsert(rows, { onConflict:"student_id,month_no" });
-    if(error){ console.warn(error); return; }
+    // Dec 26: try 3 times, and say so if it still doesn't save (it used to fail quietly)
+    let error = null;
+    for(let t = 0; t < 3; t++){ if(t) await new Promise(ok => setTimeout(ok, 1000 * t)); ({ error } = await sbClient.from("ptc_milestones").upsert(rows, { onConflict:"student_id,month_no" })); if(!error) break; }
+    if(error){ console.warn(error); alert(`The meeting is saved, but ${rows.length === 1 ? "the matching new-student PTC" : rows.length + " matching new-student PTCs"} couldn't be marked done (connection problem).\n\nTo fix it, open the child's profile and press Save note on that meeting.`); return; }
     await Promise.all([loadMilestones(), loadDue()]);
     if(window.kumonPtcNavRefresh) window.kumonPtcNavRefresh();
     toast(`Also marked ${rows.length} new-student PTC${rows.length === 1 ? "" : "s"} done.`);

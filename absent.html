@@ -385,6 +385,7 @@
   .iconbtn:active{ transform:scale(.9); }
 
   /* Dec 23: the details window is wide, with the child's history beside the absence */
+  .abs-load-banner{ background:var(--bad-soft); color:var(--bad); font-weight:600; font-size:13px; border-radius:10px; padding:10px 12px; margin:10px 22px 0; }
   .modal.wide{ max-width:1060px; }
   .modal.wide .modal-body{ max-height:80vh; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; align-items:start; }
   .modal.wide .modal-body > div{ display:flex; flex-direction:column; gap:20px; min-width:0; }
@@ -1115,7 +1116,11 @@ window.kumonPtcNav = function(client, role){
     started = true;
     if(!isAuthorized()) return;
     if(isTeacherScoped()) teacherFilterVal = currentTeacherName || "__none__"; // never "all" for a teacher
-    await Promise.all([loadStudents(), loadEnrollments(), loadAbsences(), loadReceipts(), loadTeacherGroups()]);
+    await Promise.all([loadStudents(), loadEnrollments(), retryFirst(loadAbsences, () => absencesLoaded), retryFirst(loadReceipts, () => receiptsLoaded), loadTeacherGroups()]);
+    if(!absencesLoaded || !receiptsLoaded){
+      // keep trying quietly in the background, every 20 seconds, until both load
+      const again = setInterval(async () => { if(!absencesLoaded) await loadAbsences(); if(!receiptsLoaded) await loadReceipts(); if(absencesLoaded && receiptsLoaded) clearInterval(again); render(); }, 20000);
+    }
     populateTeacherFilter();
     render();
 
@@ -1172,7 +1177,8 @@ window.kumonPtcNav = function(client, role){
   }
   async function loadAbsences(){
     const { data, error } = await fetchAll("absence_records", "*", q => q.order("marked_absent_at", { ascending:false }).order("id"));
-    if(error){ console.warn(error); return; }   // keep what's on screen
+    if(error){ console.warn(error); return false; }   // keep what's on screen
+    absencesLoaded = true;
     absences = rtReplay("absences", data || []).sort((a, b) => String(b.marked_absent_at || "").localeCompare(String(a.marked_absent_at || "")) || String(a.id).localeCompare(String(b.id)));
   }
   // Reads every row, 1,000 at a time (one request stops at the project's row limit). Returns { data, error }.
@@ -1190,9 +1196,15 @@ window.kumonPtcNav = function(client, role){
   }
   async function loadReceipts(){
     const { data, error } = await fetchAll("payment_receipts", "*", q => q.order("id"));
-    if(error){ console.warn(error); return; }   // keep what's on screen
+    if(error){ console.warn(error); return false; }   // keep what's on screen
+    receiptsLoaded = true;
     receipts = rtReplay("receipts", data || []);
+    return true;
   }
+  // Dec 26: until absences and payments have loaded at least once, an empty list means "didn't load", not "none" —
+  // so the page shows a red note and Log payment waits, instead of offering a payment that's already logged.
+  let absencesLoaded = false, receiptsLoaded = false;
+  async function retryFirst(fn, isOk){ for(let i = 0; i < 3 && !isOk(); i++){ if(i) await new Promise(r => setTimeout(r, 1200 * i)); await fn(); } }
 
   /* ---------- Teacher groups (phase95: settings row "teacher_groups") ----------
      Teacher pickers are grouped (Group 1 / 2 / 3 in Nina's order, then anyone not in a group), and each
@@ -1362,6 +1374,11 @@ window.kumonPtcNav = function(client, role){
   // click since it's the more specific data-action match.
   function renderList(){
     const isTracking = viewMode === "tracking";
+    // Dec 26: say so when absences or payments didn't load, instead of showing "nobody" or ₱0 paid for everyone
+    { const box = $("#listHint"); const warn = document.getElementById("absLoadBanner");
+      const msg = !absencesLoaded ? "Couldn't load who's absent — retrying. Reload the page if this stays." : !receiptsLoaded ? "Couldn't load payments — Paid and Balance may be wrong and Log payment is paused. Retrying; reload the page if this stays." : "";
+      if(msg){ if(!warn && box){ const d = document.createElement("div"); d.id = "absLoadBanner"; d.className = "abs-load-banner"; box.parentNode.insertBefore(d, box); } document.getElementById("absLoadBanner").textContent = msg; }
+      else if(warn) warn.remove(); }
     $("#listTitle").textContent = isTracking ? `Tracking — as of ${fmtMonthLabel(selectedMonth)}` : "All time";
     $("#listHint").textContent = isTracking
       ? "Students within the 4-month return window — come back in this window and their progress continues, with no new assessment or registration fee. Click a row for notes and history; logging a payment that fully covers what's due brings them back automatically."
@@ -1693,6 +1710,7 @@ window.kumonPtcNav = function(client, role){
     try{ await submitLogPaymentNow(form); } finally{ delete form.dataset.busy; if(sb && sb.isConnected){ sb.disabled = false; sb.textContent = "Log payment"; } }
   }
   async function submitLogPaymentNow(form){
+    if(!receiptsLoaded){ alert("Payments haven't loaded yet, so the Hub can't tell whether this is already logged. Reload the page and try again."); return; }
     const absenceId = form.dataset.absence;
     const a = absences.find(x => x.id === absenceId);
     if(!a) return;
@@ -1717,6 +1735,13 @@ window.kumonPtcNav = function(client, role){
       // phase128: which teacher each subject goes back to when this payment brings them back
       return_teachers: readReturnTeachers(form)
     };
+    // Dec 26: check the database (not just this page) for a payment already logged for this child and month
+    const ex = await sbClient.from("payment_receipts").select("amount,status,created_at").eq("student_id", a.student_id).eq("covers_month", row.covers_month).in("status", ["pending", "verified"]);
+    if(ex.error){ alert("Couldn't check for a payment that's already logged (connection problem). Try again."); return; }
+    if(ex.data && ex.data.length){
+      const had = ex.data.map(r => `${peso(Number(r.amount || 0))} (${r.status === "pending" ? "waiting for review" : "verified"})`).join(", ");
+      if(!confirm(`This child already has ${had} logged for the ${billLabel(String(row.covers_month).slice(0, 7))} SOA. Log another payment anyway?`)) return;
+    }
     let { error } = await sbClient.from("payment_receipts").insert(row);
     if(error && /return_teachers/.test(error.message || "")){ delete row.return_teachers; ({ error } = await sbClient.from("payment_receipts").insert(row)); }
     if(error){ alert("Couldn't log payment: " + error.message); return; }
