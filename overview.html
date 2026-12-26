@@ -399,6 +399,7 @@
 .ov-kpi span{ font-size:12.5px; color:var(--ink-muted); } .ov-kpi b{ font-size:30px; line-height:1.15; } .ov-kpi small{ font-size:12px; color:var(--ink-muted); }
 .ov-t-bad{ color:var(--bad); } .ov-t-warn{ color:var(--warn); } .ov-t-good{ color:var(--good); } .ov-t-accent{ color:var(--accent); }
 .ov-faint{ color:var(--ink-faint); font-weight:400; }
+.ov-t-faint{ color:var(--ink-muted); }
 .ov-sec{ display:flex; flex-direction:column; gap:18px; margin-bottom:26px; }
 .ov-sh h2, .ov-card h2{ margin:0; font-size:19px; } .ov-sh p, .ov-dek{ margin:4px 0 0; font-size:13px; color:var(--ink-muted); }
 .ov-group{ display:flex; flex-direction:column; gap:8px; }
@@ -772,27 +773,31 @@ window.kumonPtcNav = function(client, role){
         fetchAll("subject_enrollments", "id,student_id,subject,teacher,status,mode,enrolled_on", q => q.order("id")),
         fetchAll("payment_receipts", "id,student_id,covers_month,amount,status,allocation,reference_number,uploaded_by,created_at", q => q.gte("covers_month", shiftMonth(ym, -14) + "-01").order("id")),
         fetchAll("absence_records", "id,student_id,subject_enrollment_ids,last_paid_month,marked_absent_at,resumed_at", q => q.order("id")),
-        fetchAll("payment_soa", "student_id,bill_month,soa,done_by,done_at", q => q.gte("bill_month", shiftMonth(ym, -1)).order("student_id")),
+        fetchAll("payment_soa", "student_id,bill_month,soa,done_by,done_at", q => q.gte("bill_month", shiftMonth(ym, -7)).order("student_id")),
         sbClient.from("settings").select("id,value").in("id", ["teacher_groups", "closed_days"]).then(r => { if(r.error) throw r.error; return r.data || []; }),
         sbClient.from("profiles").select("email,role,teacher_name,access_removed_at").then(r => { if(r.error) throw r.error; return r.data || []; }),
         sbClient.from("ptc_weeks").select("id,name,days,closed_at,created_at").order("created_at").then(r => { if(r.error) throw r.error; return r.data || []; }),
-        fetchAll("enrollment_monthly_history", "cycle_key,payment_month,payment_status", q => q.gte("cycle_key", shiftMonth(ym, -6)).order("cycle_key"))
+        fetchAll("enrollment_monthly_history", "cycle_key,payment_month,payment_status,student_id,subject_enrollment_id,subject,teacher", q => q.gte("cycle_key", shiftMonth(ym, -8)).order("cycle_key").order("id"))
       ]);
       // PTC: the most recent PTC week that has started
       const firstDay = w => ((w.days || []).map(d => d.date).filter(Boolean).sort()[0]) || "";
       const ptcWeek = weeks.filter(w => firstDay(w) && firstDay(w) <= today).sort((a, b) => firstDay(a) < firstDay(b) ? -1 : 1).pop() || null;
       const soft = (p, what) => p.catch(e => { console.warn(what, e); return []; });
-      const [ptc, sched, edits, att, moves, todos] = await Promise.all([
-        ptcWeek ? fetchAll("ptc_sessions", "teacher,status,skip_reason", q => q.eq("week_id", ptcWeek.id).order("id")) : Promise.resolve([]),
+      // Dec 26: attendance back to when the Hub started tracking it (for "Does follow-up keep children?"), at most 6 months
+      const attFrom = [histFrom, ["2026-11-02", addDays(today, -183)].sort()[1]].sort()[0];   // never later than the 8 weeks Today uses
+      const [ptcAll, sched, edits, att, moves, todos, milestones] = await Promise.all([
+        soft(fetchAll("ptc_sessions", "week_id,student_id,teacher,date,status,skip_reason", q => q.gte("date", shiftMonth(ym, -8) + "-01").order("id")), "ptc sessions"),
         fetchAll("schedules", "id,student_id,subject_enrollment_id,slots,status", q => q.eq("status", "active").order("id")),
         fetchAll("edit_history", "actor_email,created_at,page,action", q => q.gte("created_at", since14).order("created_at")),
-        fetchAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up", q => q.gte("week_start", histFrom).order("week_start").order("schedule_id").order("day")),
+        fetchAll("schedule_attendance", "schedule_id,day,week_start,arrived,picked_up,arrived_at", q => q.gte("week_start", attFrom).order("week_start").order("schedule_id").order("day")),
         soft(fetchAll("schedule_moves", "schedule_id,week_start,from_day,to_day,to_week,moved_by,created_at", q => q.gte("week_start", histFrom).order("week_start").order("id")), "moves"),
-        soft(fetchAll("teacher_todos", "created_by_email,created_at", q => q.gte("created_at", since7).order("created_at")), "todos")
+        soft(fetchAll("teacher_todos", "created_by_email,created_at", q => q.gte("created_at", since7).order("created_at")), "todos"),
+        soft(fetchAll("ptc_milestones", "student_id,month_no,due_date,status,done_on", q => q.gte("due_date", shiftMonth(ym, -8) + "-01").order("student_id")), "milestones")
       ]);
+      const ptc = ptcWeek ? ptcAll.filter(x => x.week_id === ptcWeek.id) : [];
       const set = id => ((settings.find(x => x.id === id) || {}).value) || {};
       const groups = Array.isArray(set("teacher_groups").groups) && set("teacher_groups").groups.length ? set("teacher_groups").groups : DEFAULT_TEACHER_GROUPS;
-      D = { today, ym, students, enr, receipts, absences, soas, profiles, ptcWeek, ptc, sched, att, moves, edits, todos, history, groups,
+      D = { today, ym, students, enr, receipts, absences, soas, profiles, ptcWeek, ptc, ptcAll, milestones, sched, att, moves, edits, todos, history, groups,
             closed: Array.isArray(set("closed_days").dates) ? set("closed_days").dates : [], loadedAt: new Date() };
       D.studentById = new Map(students.map(s => [s.id, s]));
       D.enrById = new Map(enr.map(e => [e.id, e]));
@@ -889,6 +894,7 @@ window.kumonPtcNav = function(client, role){
     }
     D.audits = audits();
     D.trend = trend();
+    try{ D.dil = diligence(); }catch(e){ console.error("follow-up section", e); D.dil = null; }
   }
 
   /* Today's "Children without worksheets" (today.html withoutWorksheets), for every teacher */
@@ -1008,6 +1014,186 @@ window.kumonPtcNav = function(client, role){
     return out;
   }
 
+
+  /* ---------- Does follow-up keep children? (Dec 26) ----------
+     Follow-up score, per teacher and SOA month (the calendar month of the SOA):
+       - arrivals ticked on the day of the class (not later in a batch)
+       - PTCs held (PTC week meetings and first-year PTCs due that month)
+       - SOA 2 and 3 sent to families who hadn't paid by the end of the month
+     Logging payments is left out on purpose: it lowers unpaid by itself, so it would make the link look stronger.
+     Absent rate: subjects marked absent from that month's SOA ÷ the teacher's subjects that month (monthly close-out). */
+  function diligence(){
+    const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], cur = D.today.slice(0, 7);
+    const months = []; for(let i = 5; i >= 0; i--) months.push(shiftMonth(cur, -i));
+    const monOf = w => new Date(T(w)).getUTCDay() === 0 ? addDays(w, 1) : w;
+    const schedTeacher = new Map(); for(const sc of D.sched){ const e = sc.subject_enrollment_id && D.enrById.get(sc.subject_enrollment_id); if(e && e.teacher) schedTeacher.set(sc.id, e.teacher); }
+    const kidTeachers = new Map(); for(const e of D.enr){ if(!e.teacher) continue; (kidTeachers.get(e.student_id) || kidTeachers.set(e.student_id, new Set()).get(e.student_id)).add(e.teacher); }
+    const histBy = new Map(); for(const h of D.history){ if(!h.cycle_key) continue; (histBy.get(h.cycle_key) || histBy.set(h.cycle_key, []).get(h.cycle_key)).push(h); }
+    const cell = () => ({ tickOn: 0, tickAll: 0, ptcDone: 0, ptcAll: 0, soaSent: 0, soaNeed: 0, absent: 0, subjects: 0 });
+    const T2 = new Map(), get = (t, m) => { const k = t + "|" + m; return T2.get(k) || T2.set(k, cell()).get(k); };
+    // 1. arrivals ticked on the day
+    for(const r of D.att){
+      if(!r.arrived || !r.arrived_at || DAYS.indexOf(r.day) < 0) continue;
+      const t = schedTeacher.get(r.schedule_id); if(!t) continue;
+      const day = addDays(monOf(r.week_start), DAYS.indexOf(r.day)), m = day.slice(0, 7); if(!months.includes(m)) continue;
+      const c = get(t, m); c.tickAll++; if(phHour(r.arrived_at).day === day) c.tickOn++;
+    }
+    // 2. PTCs held
+    for(const x of D.ptcAll){
+      if(!x.date || x.date > D.today || x.skip_reason === "removed" || x.status === "draft") continue;
+      const m = x.date.slice(0, 7); if(!months.includes(m)) continue;
+      for(const t of String(x.teacher || "").split(/\s*,\s*/).filter(Boolean)){ const c = get(t, m); c.ptcAll++; if(x.status === "done") c.ptcDone++; }
+    }
+    for(const x of D.milestones){
+      if(!x.due_date || x.due_date > D.today || x.status === "skipped") continue;
+      const m = x.due_date.slice(0, 7); if(!months.includes(m)) continue;
+      for(const t of kidTeachers.get(x.student_id) || []){ const c = get(t, m); c.ptcAll++; if(x.status === "done") c.ptcDone++; }
+    }
+    // 3. SOA 2 + 3 for families not paid by the end of the SOA's month
+    // SOA ticks only count for SOAs the Hub was really tracking (at least half as many ticks as the busiest SOA)
+    const perBill = new Map(); for(const x of D.soas) perBill.set(x.bill_month, (perBill.get(x.bill_month) || 0) + 1);
+    const busiest = Math.max(0, ...perBill.values()), tracked = b => (perBill.get(b) || 0) >= busiest / 2 && busiest > 0;
+    const soaTicks = new Map(); for(const x of D.soas){ const k = x.student_id + "|" + x.bill_month; (soaTicks.get(k) || soaTicks.set(k, new Set()).get(k)).add(Number(x.soa)); }
+    for(const m of months){
+      const bill = shiftMonth(m, 1), end = Date.parse(shiftMonth(m, 1) + "-01T00:00:00+08:00");
+      if(D.today.slice(0, 7) === m && Number(D.today.slice(8)) < 25) continue;   // SOA 2 and 3 aren't due yet early in the month
+      if(!tracked(bill)) continue;
+      const rows = histBy.get(m) || [];
+      const kids = new Map(); for(const h of rows){ if(!h.student_id) continue; (kids.get(h.student_id) || kids.set(h.student_id, { n: 0, teachers: new Set() }).get(h.student_id)); const k = kids.get(h.student_id); k.n++; if(h.teacher) k.teachers.add(h.teacher); }
+      if(!rows.length && m === cur) for(const e of D.enr){ if(e.status !== "active") continue; const k = kids.get(e.student_id) || kids.set(e.student_id, { n: 0, teachers: new Set() }).get(e.student_id); k.n++; if(e.teacher) k.teachers.add(e.teacher); }
+      for(const [sid, k] of kids){
+        const rate = rateFor(D.studentById.get(sid)); if(!rate) continue;
+        const paid = (D.recBy.get(sid) || []).filter(r => r.status === "verified" && r.covers_month === bill + "-01" && Date.parse(r.created_at) < end).reduce((a, r) => a + Number(r.amount || 0), 0);
+        if(paid >= rate * k.n) continue;
+        const got = soaTicks.get(sid + "|" + bill) || new Set(), sent = (got.has(2) ? 1 : 0) + (got.has(3) ? 1 : 0);
+        for(const t of k.teachers){ const c = get(t, m); c.soaNeed += 2; c.soaSent += sent; }
+      }
+    }
+    // absent rate
+    const firstAbsentBill = a => a.last_paid_month ? shiftMonth(a.last_paid_month, 1) : null;
+    for(const a of D.absences){
+      const bill = firstAbsentBill(a); if(!bill) continue; const m = shiftMonth(bill, -1); if(!months.includes(m)) continue;
+      for(const id of a.subject_enrollment_ids || []){ const e = D.enrById.get(id); if(e && e.teacher) get(e.teacher, m).absent++; }
+    }
+    for(const m of months){
+      const rows = histBy.get(m);
+      if(rows && rows.length) for(const h of rows){ if(h.teacher) get(h.teacher, m).subjects++; }
+      else if(m === cur) for(const e of D.enr){ if(e.status === "active" && e.teacher) get(e.teacher, m).subjects++; }
+    }
+    const pctOf = (a, b) => b >= 5 ? a / b : null;   // a share needs at least 5 to mean anything
+    const score = c => { const parts = [pctOf(c.tickOn, c.tickAll), pctOf(c.ptcDone, c.ptcAll), pctOf(c.soaSent, c.soaNeed)].filter(v => v != null); return parts.length ? Math.round(parts.reduce((x, y) => x + y, 0) / parts.length * 100) : null; };
+    const absRate = c => c.subjects >= 5 ? Math.round(c.absent / c.subjects * 1000) / 10 : null;
+    // per teacher series
+    const teachers = [...new Set([...T2.keys()].map(k => k.split("|")[0]))].filter(t => D.rows.has(t) && D.rows.get(t).subjects).sort();
+    const series = teachers.map(t => {
+      const sc = months.map(m => score(get(t, m))), ab = months.map(m => absRate(get(t, m)));
+      const both = months.map((m, i) => [sc[i], ab[i]]).filter(p => p[0] != null && p[1] != null);
+      let pattern = `Too early — ${both.length} SOA${both.length === 1 ? "" : "s"}`, tone = "faint";
+      if(both.length >= 3){
+        const r = pearson(both.map(p => p[0]), both.map(p => p[1])), spreadS = spread(both.map(p => p[0])), spreadA = spread(both.map(p => p[1]));
+        if(spreadS < 5 && spreadA < 2){ pattern = "Steady"; tone = "faint"; }
+        else if(r != null && r <= -0.5){ pattern = "Move together"; tone = "good"; }
+        else if(r != null && r >= 0.5){ pattern = "Opposite — look closer"; tone = "warn"; }
+        else { pattern = "No pattern"; tone = "faint"; }
+      }
+      return { t, sc, ab, pattern, tone };
+    });
+    // center lines
+    const center = months.map(m => { const all = cell(); for(const t of teachers){ const c = get(t, m); for(const k in all) all[k] += c[k]; } return { m, score: score(all), absent: absRate(all) }; });
+
+    // child by child: who stopped within the next 2 SOAs, by what happened before
+    const stoppedIn = new Map(); for(const a of D.absences){ const b = firstAbsentBill(a); if(b) (stoppedIn.get(a.student_id) || stoppedIn.set(a.student_id, new Set()).get(a.student_id)).add(b); }
+    const stoppedAfter = (sid, m) => { const s = stoppedIn.get(sid); return !!s && (s.has(shiftMonth(m, 2)) || s.has(shiftMonth(m, 3))); };
+    const tests = { ptc: [[0, 0], [0, 0]], every: [[0, 0], [0, 0]], soa: [[0, 0], [0, 0]] };   // [yes, no] × [children, stopped]
+    const add = (k, yes, stopped) => { const g = tests[k][yes ? 0 : 1]; g[0]++; if(stopped) g[1]++; };
+    const contactDays = new Map();   // student -> Set of days they came or picked up
+    const kidOfSched = new Map(D.sched.map(sc => [sc.id, sc.student_id]));
+    const markedDays = new Set();
+    for(const r of D.att){ if(!(r.arrived || r.picked_up) || DAYS.indexOf(r.day) < 0) continue; const d = addDays(monOf(r.week_start), DAYS.indexOf(r.day)); markedDays.add(d); const sid = kidOfSched.get(r.schedule_id); if(sid) (contactDays.get(sid) || contactDays.set(sid, new Set()).get(sid)).add(d); }
+    const firstAtt = D.att.reduce((m, r) => (!m || r.week_start < m) ? r.week_start : m, null);
+    for(const m of months){
+      if(shiftMonth(m, 2) > cur) continue;   // the next 2 SOAs haven't both started yet
+      const rows = histBy.get(m) || []; if(!rows.length) continue;
+      const kids = [...new Set(rows.map(h => h.student_id).filter(Boolean))];
+      const prev = [shiftMonth(m, -1), m];
+      for(const sid of kids){
+        // already absent going into this month? leave them out
+        if([...(stoppedIn.get(sid) || [])].some(b => b <= shiftMonth(m, 1))) continue;
+        const stop = stoppedAfter(sid, m);
+        const sess = D.ptcAll.filter(x => x.student_id === sid && x.date && prev.includes(x.date.slice(0, 7)) && x.skip_reason !== "removed" && x.status !== "draft");
+        const ms = D.milestones.filter(x => x.student_id === sid && x.due_date && prev.includes(x.due_date.slice(0, 7)) && x.status !== "skipped");
+        if(sess.length || ms.length) add("ptc", sess.some(x => x.status === "done") || ms.some(x => x.status === "done"), stop);
+        // classes in month m (only once attendance was being ticked)
+        if(firstAtt && m >= firstAtt.slice(0, 7)){
+          const scs = D.sched.filter(sc => sc.student_id === sid);
+          let due = 0, missed = 0;
+          for(const sc of scs) for(const sl of sc.slots || []){ const i = DAYS.indexOf(sl && sl.day); if(i < 0) continue;
+            for(let d = mondayOf(m + "-01"); d < shiftMonth(m, 1) + "-01"; d = addDays(d, 7)){ const day = addDays(d, i); if(day.slice(0, 7) !== m || day >= D.today || !markedDays.has(day) || day < firstAtt) continue; due++; if(!(contactDays.get(sid) || new Set()).has(day)) missed++; } }
+          if(due >= 3) { if(missed === 0) add("every", true, stop); else if(missed >= 2) add("every", false, stop); }
+        }
+        // overdue at the end of the month: were SOA 2 and 3 sent?
+        const bill = shiftMonth(m, 1), end = Date.parse(bill + "-01T00:00:00+08:00"), rate = rateFor(D.studentById.get(sid)), n = rows.filter(h => h.student_id === sid).length || 1;
+        const paid = (D.recBy.get(sid) || []).filter(r => r.status === "verified" && r.covers_month === bill + "-01" && Date.parse(r.created_at) < end).reduce((a, r) => a + Number(r.amount || 0), 0);
+        if(rate && paid < rate * n && tracked(bill)){ const got = soaTicks.get(sid + "|" + bill) || new Set(); add("soa", got.has(2) && got.has(3), stop); }
+      }
+    }
+    return { months, series, center, tests };
+  }
+  function pearson(x, y){ const n = x.length; if(n < 3) return null; const mx = x.reduce((a, b) => a + b, 0) / n, my = y.reduce((a, b) => a + b, 0) / n;
+    let sxy = 0, sxx = 0, syy = 0; for(let i = 0; i < n; i++){ sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; }
+    return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null; }
+  function spread(v){ return v.length ? Math.max(...v) - Math.min(...v) : 0; }
+  function spark(vals, color, lo, hi){
+    const pts = vals.map((v, i) => v == null ? null : [2 + i * (146 / Math.max(1, vals.length - 1)), 25 - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * 22]);
+    const segs = []; let curSeg = [];
+    pts.forEach(p => { if(p) curSeg.push(p.map(n => n.toFixed(1)).join(",")); else if(curSeg.length){ segs.push(curSeg); curSeg = []; } }); if(curSeg.length) segs.push(curSeg);
+    return `<svg width="150" height="28" viewBox="0 0 150 28" aria-hidden="true">${segs.map(sg => sg.length > 1 ? `<polyline points="${sg.join(" ")}" fill="none" stroke="${color}" stroke-width="2.5"/>` : `<circle cx="${sg[0].split(",")[0]}" cy="${sg[0].split(",")[1]}" r="3" fill="${color}"/>`).join("")}</svg>`;
+  }
+  function diligenceHtml(){
+    const G = D.dil; if(!G) return `<section class="card ov-card"><h2>Does follow-up keep children?</h2><p class="ov-dek">Couldn't work this out this time — refresh to try again.</p></section>`;
+    const mName = m => new Date(T(m + "-01")).toLocaleDateString("en-US", { timeZone: "UTC", month: "short" });
+    const soFar = m => m === D.today.slice(0, 7) ? " so far" : "";
+    const testRow = (label, k, noLabel) => {
+      const [y, n] = G.tests[k], ok = y[0] >= 30 && n[0] >= 30, p = g => Math.round(g[1] * 100 / g[0]);
+      return `<tr><th scope="row">${label}</th>${ok ? `<td class="r">${y[0]}</td><td class="r"><b class="ov-t-${p(y) < p(n) ? "good" : "warn"}">${p(y)}%</b></td><td>${p(n)}% ${noLabel} <span class="ov-faint">(${n[0]} children)</span></td>`
+        : `<td class="r">${y[0] || "—"}</td><td class="r"><span class="ov-faint">—</span></td><td><span class="ov-faint">Not enough children yet (${y[0]} and ${n[0]} — needs 30 in each)</span></td>`}</tr>`;
+    };
+    const allSc = G.series.flatMap(s => s.sc).filter(v => v != null), allAb = G.series.flatMap(s => s.ab).filter(v => v != null);
+    const sLo = Math.min(...allSc, 100), sHi = Math.max(...allSc, 0), aLo = 0, aHi = Math.max(5, ...allAb);
+    const last = arr => { for(let i = arr.length - 1; i >= 0; i--) if(arr[i] != null) return arr[i]; return null; };
+    const rows = G.series.map(s => `<tr><th scope="row">${esc(s.t)}</th><td>${spark(s.sc, "var(--accent)", sLo, sHi)}</td><td class="r"><b>${last(s.sc) ?? "—"}</b></td><td>${spark(s.ab, "var(--bad)", aLo, aHi)}</td><td class="r"><b>${last(s.ab) == null ? "—" : last(s.ab) + "%"}</b></td><td><span class="ov-t-${s.tone}">${esc(s.pattern)}</span></td></tr>`).join("");
+    const c = G.center, cs = c.map(x => x.score), ca = c.map(x => x.absent);
+    const W = 560, H = 170, X = i => 50 + i * ((W - 70) / (c.length - 1)), Ys = v => 20 + (1 - v / 100) * 120, Ya = v => 20 + (1 - v / Math.max(5, ...ca.filter(x => x != null))) * 120;
+    const line = (vals, Y, color) => { const pts = vals.map((v, i) => v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).filter(Boolean); return pts.length > 1 ? `<polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="3"/>` : pts.map(p => `<circle cx="${p.split(",")[0]}" cy="${p.split(",")[1]}" r="4" fill="${color}"/>`).join(""); };
+    return `<section class="ov-sec" id="ovFollowUp">
+      <div class="ov-sh"><h2>Does follow-up keep children?</h2><p>Each teacher is compared with herself, and each child with other children, so a teacher with a harder class isn't marked down for it. These show links, not proof.</p></div>
+      <div class="card ov-card" style="margin-bottom:0"><h2 style="font-size:16px">What counts as follow-up</h2>
+        <p class="ov-dek">The average of: <b>arrivals ticked on the day</b> (not later in a batch) · <b>PTCs held</b> (PTC week and first-year PTCs due that month) · <b>SOA 2 and 3 sent</b> to families who hadn't paid by the end of the month. Logging payments is left out on purpose — it lowers unpaid by itself and would make the link look stronger than it is. A part needs at least 5 to count.</p></div>
+      <div class="ov-group"><div class="ov-gh"><h3>Child by child — the strongest test</h3><span>Of the children in each group, how many were marked absent in the next 2 SOAs</span></div>
+        <div class="ov-scroll"><table class="ov-t"><thead><tr><th scope="col">In the month before</th><th scope="col" class="r">Children</th><th scope="col" class="r">Stopped</th><th scope="col">Compared with</th></tr></thead><tbody>
+        ${testRow("A PTC was held (that month or the one before)", "ptc", "when a PTC was due but not held")}
+        ${testRow("Came to every class that month", "every", "after missing 2 or more classes")}
+        ${testRow("Unpaid at the month's end, SOA 2 and 3 sent", "soa", "when SOA 2 or 3 wasn't sent")}
+        </tbody></table></div>
+        <p class="ov-dek">Counts each child once a month, and only months whose next 2 SOAs have started. Brothers and sisters count separately for now.</p></div>
+      <div class="ov-group"><div class="ov-gh"><h3>Each teacher compared with herself</h3><span>Last 6 SOAs · "Move together" = follow-up went up as absences went down</span></div>
+        <div class="ov-scroll"><table class="ov-t"><thead><tr><th scope="col">Teacher</th><th scope="col">Follow-up score</th><th scope="col" class="r">Latest</th><th scope="col">Absent rate</th><th scope="col" class="r">Latest</th><th scope="col">Pattern so far</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="ov-faint">Nothing yet.</td></tr>`}</tbody></table></div>
+        <p class="ov-dek">A pattern needs at least 3 SOAs with both numbers; until then it says "Too early".</p></div>
+      <div class="card ov-card" style="margin-bottom:0"><h2 style="font-size:16px">Across the center</h2>
+        <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:center">
+          <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="max-width:100%" role="img" aria-label="Center follow-up score and absent rate by SOA">
+            ${[20, 80, 140].map(y => `<line x1="40" x2="${W - 10}" y1="${y}" y2="${y}" stroke="var(--border)"/>`).join("")}
+            ${c.map((x, i) => `<text x="${X(i)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--ink-muted)">${mName(x.m)}</text>`).join("")}
+            ${line(cs, Ys, "var(--accent)")}${line(ca, Ya, "var(--bad)")}
+          </svg>
+          <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;max-width:360px">
+            <span><b class="ov-t-accent">—</b> Follow-up score: ${cs.map((v, i) => v == null ? null : `${mName(c[i].m)}${soFar(c[i].m)} ${v}`).filter(Boolean).join(" · ") || "—"}</span>
+            <span><b class="ov-t-bad">—</b> Absent rate: ${ca.map((v, i) => v == null ? null : `${mName(c[i].m)}${soFar(c[i].m)} ${v}%`).filter(Boolean).join(" · ") || "—"}</span>
+            <span class="ov-faint">Attendance in the Hub starts in November and monthly close-outs in October, so give it until about March before reading much into it.</span>
+          </div></div></div>
+    </section>`;
+  }
+
   /* ---------- drawing ---------- */
   const pct = (a, b) => b ? Math.round(a * 100 / b) : null;
   function chip(v, kind){
@@ -1082,6 +1268,7 @@ window.kumonPtcNav = function(client, role){
         ${trendRow("New subjects", x => x.fresh)}
         </tbody></table></div>
         <p class="ov-dek">"Unpaid when the month was closed" comes from the monthly close-out, so it shows once a month is closed. "Came back" and "New subjects" count the SOA's own month.</p></section>
+      ${diligenceHtml()}
       <p class="ov-foot">Worked out ${esc(D.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))} from the Hub's records. <button class="btn sm ghost" data-action="reload">Refresh</button></p>`;
   }
 
