@@ -100,10 +100,19 @@
     if(!ov){
       ov = document.createElement("a"); ov.className = "navbtn" + (here ? " active" : ""); ov.id = "navOverviewLink"; ov.href = "overview.html"; ov.title = "Overview";
       ov.innerHTML = (box.querySelector(".navbtn svg") ? CHART : "") + "Overview";
-      var first = box.querySelector(".navbtn:not(.rail-pipeline-mobile)"); box.insertBefore(ov, first || null);
     }
     ov.hidden = !(here || isAdmin());
+    // On computers it goes first in the menu's Admin section; on phones (no Admin section) with the other pages.
+    var grp = document.getElementById("navAdminGroup"), wide = !window.matchMedia || window.matchMedia("(min-width: 861px)").matches;
+    if(grp && wide){
+      var firstLink = grp.querySelector(".navbtn");
+      if(ov.parentNode !== grp || (firstLink && firstLink !== ov)) grp.insertBefore(ov, firstLink || null);
+      if(!ov.hidden) grp.hidden = false;
+    }else if(ov.parentNode !== box) box.appendChild(ov);
   }
+  // the Admin section is put together by each page a moment after it loads, so place the link again then
+  setTimeout(renderOverviewNav, 900); setTimeout(renderOverviewNav, 2500);
+  if(window.matchMedia){ var ovMq = window.matchMedia("(min-width: 861px)"); if(ovMq.addEventListener) ovMq.addEventListener("change", renderOverviewNav); }
   function renderNav(){
     renderOverviewNav();
     var link = document.getElementById("navAnnLink");
